@@ -65,6 +65,8 @@ func createCertSecrets(nodes []*corev1.Node, enabledFeatureGates, disabledFeatur
 		nodeSelector,
 		recorder,
 		metrics.NewKubeRegistry(),
+		// forceSkipRollout applies to the legacy sync only. With ConfigurablePKI on, every
+		// Secret is missing at render time, so certlifecycle issues everything immediately.
 		true,
 		featureGateAccessor,
 		pkiProfileProvider,
