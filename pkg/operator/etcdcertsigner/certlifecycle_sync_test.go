@@ -661,6 +661,16 @@ func TestCertLifecycleSignerRotationWithBridge(t *testing.T) {
 	require.Equal(t, 1, writesTo(f.client.Actions(), "secrets", tlshelpers.EtcdAllCertsSecretName))
 	assertAllCertificates(t, f)
 
+	// The two revisioned objects are the last writes of the pass, back to
+	// back, so the revision controller copies both into one revision instead
+	// of rolling out the new bundle with the old certificates first.
+	writes := objectWrites(f.client.Actions())
+	require.GreaterOrEqual(t, len(writes), 2)
+	require.Equal(t, []string{
+		"update configmaps/" + tlshelpers.EtcdAllBundlesConfigMapName,
+		"update secrets/" + tlshelpers.EtcdAllCertsSecretName,
+	}, writes[len(writes)-2:], "all writes: %v", writes)
+
 	cond := f.condition(t)
 	require.Equal(t, operatorv1.ConditionFalse, cond.Status)
 	require.Empty(t, cond.Message)

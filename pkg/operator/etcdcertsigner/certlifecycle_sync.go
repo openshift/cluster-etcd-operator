@@ -174,14 +174,23 @@ func (s *syncStatus) recheckAt() time.Time {
 // certlifecycle primitives, in one pass:
 //  1. the signers, which consult no gates;
 //  2. their trust bundles;
-//  3. etcd-all-bundles, rebuilt from the two bundles;
-//  4. the client certificates and every control-plane node's peer, serving
+//  3. the client certificates and every control-plane node's peer, serving
 //     and serving-metrics certificates, whose rotation to a new trust anchor
 //     waits until a bridge exists or every node runs a revision of
 //     etcd-all-bundles that trusts it. The gates are observed once per leaf
 //     policy, so every leaf of a signer sees the same result and a rotation
 //     never splits across two etcd-all-certs writes;
-//  5. etcd-all-certs, written once from every node certificate.
+//  4. etcd-all-bundles, rebuilt from the two bundles, and right after it
+//     etcd-all-certs, written once from every node certificate.
+//
+// etcd-all-bundles and etcd-all-certs are both revisioned, so they are written
+// back to back at the end of the pass: the revision controller copies them a
+// few seconds after the first change, so a signer rotation whose leaves are
+// reissued in the same pass lands in one revision. Writing etcd-all-bundles
+// before the leaves would leave a window as long as the leaf writes, which
+// is long enough under client-side throttling for an intermediate revision
+// with only the new bundle. No leaf depends on etcd-all-bundles: their gates
+// read its revisioned copies and their trust check reads the trust bundles.
 //
 // A missing Secret is unusable, so bootstrap, a missing etcd-all-bundles and a
 // new node issue their certificates right away, without a special path.
@@ -216,14 +225,17 @@ func (c *EtcdCertSignerController) syncCertLifecycle(ctx context.Context, syncCt
 	metricsBundle, out := c.syncTrustBundle(ctx, recorder, set.MetricsBundle, now)
 	status.add(out)
 
-	// 3. etcd-all-bundles.
-	if serverBundle != nil && metricsBundle != nil {
-		status.add(outcome{name: tlshelpers.EtcdAllBundlesConfigMapName, err: c.applyAllBundles(ctx, recorder, serverBundle, metricsBundle)})
+	// applyAllBundles writes etcd-all-bundles; it runs immediately before
+	// etcd-all-certs (step 4), including when the pass stops early.
+	applyAllBundles := func() {
+		if serverBundle != nil && metricsBundle != nil {
+			status.add(outcome{name: tlshelpers.EtcdAllBundlesConfigMapName, err: c.applyAllBundles(ctx, recorder, serverBundle, metricsBundle)})
+		}
 	}
 
-	// 4. Leaves, after the bundles are written. A leaf issued by etcd-signer
-	// waits on the server bundle, one issued by etcd-metric-signer on the
-	// metrics bundle.
+	// 3. Leaves, after the trust bundles are written. A leaf issued by
+	// etcd-signer waits on the server bundle, one issued by
+	// etcd-metric-signer on the metrics bundle.
 	serverLeaves := observePolicy(ctx, l.serverLeafPolicy)
 	metricsLeaves := observePolicy(ctx, l.metricsLeafPolicy)
 	for _, leaf := range []struct {
@@ -240,6 +252,7 @@ func (c *EtcdCertSignerController) syncCertLifecycle(ctx context.Context, syncCt
 	nodes, err := c.masterNodeLister.List(c.masterNodeSelector)
 	if err != nil {
 		status.add(outcome{name: "ControlPlaneNodes", err: fmt.Errorf("listing control-plane nodes: %w", err)})
+		applyAllBundles()
 		return c.finishCertLifecycle(ctx, syncCtx, now, &status)
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
@@ -275,9 +288,12 @@ func (c *EtcdCertSignerController) syncCertLifecycle(ctx context.Context, syncCt
 		}
 	}
 
-	// 5. etcd-all-certs, once. A partial aggregate would roll out a revision
-	// missing certificates, so it is written only when every node
-	// certificate exists and nothing failed.
+	// 4. etcd-all-bundles, then etcd-all-certs once. A partial aggregate would
+	// roll out a revision missing certificates, so etcd-all-certs is written
+	// only when every node certificate exists and nothing failed.
+	// etcd-all-bundles is written either way: without a bridge, leaves wait
+	// for a revision that trusts the new anchor, so it must still roll out.
+	applyAllBundles()
 	switch {
 	case len(status.errors()) > 0:
 		klog.Warningf("not writing %s: some certificates failed to sync", tlshelpers.EtcdAllCertsSecretName)
