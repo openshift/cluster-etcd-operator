@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestGetServerHostNames(t *testing.T) {
@@ -269,4 +271,64 @@ func createTestCertWithIPs(t *testing.T, ipStrings []string) *x509.Certificate {
 	require.NoError(t, err)
 
 	return cert
+}
+
+func TestNodeHostnames(t *testing.T) {
+	testCases := []struct {
+		name          string
+		addresses     []corev1.NodeAddress
+		wantHostnames []string
+		wantErr       bool
+	}{
+		{
+			name: "internal IPs are added to the static names exactly as getServerHostNames does",
+			addresses: []corev1.NodeAddress{
+				{
+					Type:    corev1.NodeInternalIP,
+					Address: "10.0.0.1",
+				},
+				{
+					Type:    corev1.NodeExternalIP,
+					Address: "192.0.2.1",
+				},
+			},
+			wantHostnames: getServerHostNames([]string{"10.0.0.1"}),
+		},
+		{
+			name: "a non-canonical IPv6 address keeps both forms",
+			addresses: []corev1.NodeAddress{
+				{
+					Type:    corev1.NodeInternalIP,
+					Address: "2001:db8:0:0:0:0:0:1",
+				},
+			},
+			wantHostnames: getServerHostNames([]string{"2001:db8:0:0:0:0:0:1"}),
+		},
+		{
+			name: "a node without an internal IP is an error",
+			addresses: []corev1.NodeAddress{
+				{
+					Type:    corev1.NodeExternalIP,
+					Address: "192.0.2.1",
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "master-0"},
+				Status:     corev1.NodeStatus{Addresses: tc.addresses},
+			}
+			got, err := NodeHostnames(node)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHostnames, got)
+		})
+	}
 }

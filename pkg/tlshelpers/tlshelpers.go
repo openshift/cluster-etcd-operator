@@ -60,6 +60,17 @@ func GetServingMetricsSecretNameForNode(nodeName string) string {
 	return fmt.Sprintf("etcd-serving-metrics-%s", nodeName)
 }
 
+// NodeHostnames returns the hostnames of the etcd serving and peer certificates of node: the
+// static etcd names plus each internal IP of the node, in both raw and canonical form. It is the
+// rule the legacy certificates use, exported for the certlifecycle specs.
+func NodeHostnames(node *corev1.Node) ([]string, error) {
+	ipAddresses, err := dnshelpers.GetInternalIPAddressesForNodeName(node)
+	if err != nil {
+		return nil, fmt.Errorf("could not retrieve internal IP addresses for node: %w", err)
+	}
+	return getServerHostNames(ipAddresses), nil
+}
+
 func getServerHostNames(nodeInternalIPs []string) []string {
 	completeIPList := make([]string, 0, len(nodeInternalIPs))
 	for _, ip := range nodeInternalIPs {
