@@ -11,6 +11,7 @@ type CertificateOptions struct {
 	subject      *pkix.Name
 	extensionFns []CertificateExtensionFunc
 	signer       *CA
+	now          func() time.Time
 }
 
 // CertificateOption is a functional option for certificate creation.
@@ -45,5 +46,13 @@ func WithSigner(ca *CA) CertificateOption {
 func WithExtensions(fns ...CertificateExtensionFunc) CertificateOption {
 	return func(o *CertificateOptions) {
 		o.extensionFns = append(o.extensionFns, fns...)
+	}
+}
+
+// WithNow sets the clock used to compute the certificate validity window.
+// It defaults to time.Now.
+func WithNow(now func() time.Time) CertificateOption {
+	return func(o *CertificateOptions) {
+		o.now = now
 	}
 }
