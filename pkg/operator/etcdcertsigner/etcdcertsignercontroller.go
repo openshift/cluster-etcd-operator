@@ -233,7 +233,7 @@ func NewEtcdCertSignerController(
 	informers = append(informers, additionalInformers...)
 
 	controller := factory.New().
-		ResyncEvery(time.Minute).
+		WithAdaptiveResync(time.Minute, 4*time.Minute).
 		WithInformers(informers...).
 		WithSync(syncer.Sync).
 		ToController("EtcdCertSignerController", c.eventRecorder)

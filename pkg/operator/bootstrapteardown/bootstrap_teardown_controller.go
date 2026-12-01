@@ -52,7 +52,7 @@ func NewBootstrapTeardownController(
 	syncer := health.NewDefaultCheckingSyncWrapper(c.sync)
 	livenessChecker.Add("BootstrapTeardownController", syncer)
 
-	return factory.New().ResyncEvery(time.Minute).WithInformers(
+	return factory.New().WithAdaptiveResync(time.Minute, 4*time.Minute).WithInformers(
 		operatorClient.Informer(),
 		kubeInformersForNamespaces.InformersFor("kube-system").Core().V1().ConfigMaps().Informer(),
 		namespaceInformer,

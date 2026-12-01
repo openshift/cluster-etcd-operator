@@ -31,6 +31,7 @@ type Factory struct {
 	syncContext            SyncContext
 	syncDegradedClient     operatorv1helpers.OperatorClient
 	resyncInterval         time.Duration
+	adaptiveResync         *adaptiveResyncConfig
 	resyncSchedules        []string
 	informers              []filteredInformers
 	informerQueueKeys      []informersWithQueueKey
@@ -209,6 +210,31 @@ func (f *Factory) ResyncEvery(interval time.Duration) *Factory {
 	return f
 }
 
+// WithAdaptiveResync will cause the Sync() function to be called periodically with a
+// self-tuning interval instead of a fixed one. The interval starts at minInterval and
+// doubles after every resync that happens without observed informer activity, up to
+// maxInterval. Any informer event that passes the controller's event filters (and
+// therefore enqueues work) resets the interval to minInterval and re-arms the resync
+// timer, so while informer events keep arriving the safety net stays tight and
+// effectively keeps being postponed.
+//
+// The periodic resync is a safety net for changes the informers might have missed: while
+// informer events are demonstrably being delivered the resync backs off, cutting
+// steady-state reconcile overhead without giving up the resync guarantee. A small jitter
+// (up to +10%) is applied to every scheduled resync so resyncs do not synchronize across
+// controllers or operator processes.
+//
+// WithAdaptiveResync is mutually exclusive with ResyncEvery and ResyncSchedule.
+// Note: The controller context passed to Sync() function in this case does not contain
+// the object metadata or object itself, same as with ResyncEvery.
+func (f *Factory) WithAdaptiveResync(minInterval, maxInterval time.Duration) *Factory {
+	f.adaptiveResync = &adaptiveResyncConfig{
+		minInterval: minInterval,
+		maxInterval: maxInterval,
+	}
+	return f
+}
+
 // ResyncSchedule allows to supply a Cron syntax schedule that will be used to schedule the sync() call runs.
 // This allows more fine-tuned controller scheduling than ResyncEvery.
 // Examples:
@@ -257,6 +283,17 @@ func (f *Factory) ToController(name string, eventRecorder events.Recorder) Contr
 	if f.sync == nil {
 		panic(fmt.Errorf("WithSync() must be used before calling ToController() in %q", name))
 	}
+	if f.adaptiveResync != nil {
+		if f.resyncInterval > 0 || len(f.resyncSchedules) > 0 {
+			panic(fmt.Errorf("WithAdaptiveResync() must not be combined with ResyncEvery() or ResyncSchedule() in %q", name))
+		}
+		if f.adaptiveResync.minInterval <= 0 {
+			panic(fmt.Errorf("WithAdaptiveResync() requires a positive minimum interval in %q", name))
+		}
+		if f.adaptiveResync.maxInterval < f.adaptiveResync.minInterval {
+			panic(fmt.Errorf("WithAdaptiveResync() requires the maximum interval to be greater than or equal to the minimum interval in %q", name))
+		}
+	}
 
 	var ctx SyncContext
 	if f.syncContext != nil {
@@ -286,11 +323,24 @@ func (f *Factory) ToController(name string, eventRecorder events.Recorder) Contr
 		syncDegradedClient:     f.syncDegradedClient,
 		sync:                   f.sync,
 		resyncEvery:            f.resyncInterval,
+		adaptiveResync:         f.adaptiveResync,
 		resyncSchedules:        cronSchedules,
 		cachesToSync:           append([]cache.InformerSynced{}, f.cachesToSync...),
 		syncContext:            ctx,
 		postStartHooks:         f.postStartHooks,
 		cacheSyncTimeout:       defaultCacheSyncTimeout,
+	}
+
+	// Wire the informer event signal so the event handlers created below (which capture
+	// the syncContext value) notify the adaptive resync loop when informer activity
+	// enqueues work. This must happen before any event handler is registered.
+	if c.adaptiveResync != nil {
+		c.informerEventSignal = newInformerEventSignal()
+		if sc, ok := ctx.(syncContext); ok {
+			sc.informerEventSignal = c.informerEventSignal
+			ctx = sc
+			c.syncContext = ctx
+		}
 	}
 
 	// avoid adding an informer more than once

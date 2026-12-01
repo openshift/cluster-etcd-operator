@@ -20,6 +20,11 @@ type syncContext struct {
 	eventRecorder events.Recorder
 	queue         workqueue.RateLimitingInterface
 	queueKey      string
+
+	// informerEventSignal, when set, is notified (non-blocking) whenever keys are enqueued
+	// by an informer event handler. Controllers with adaptive resync use this to detect
+	// informer activity and reset their resync backoff.
+	informerEventSignal chan struct{}
 }
 
 var _ SyncContext = syncContext{}
@@ -89,6 +94,9 @@ func (c syncContext) eventHandler(queueKeysFunc ObjectQueueKeysFunc, filter Even
 func (c syncContext) enqueueKeys(keys ...string) {
 	for _, qKey := range keys {
 		c.queue.Add(qKey)
+	}
+	if c.informerEventSignal != nil {
+		notifyInformerEvent(c.informerEventSignal)
 	}
 }
 
