@@ -425,6 +425,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		controlPlaneNodeLister,
 		controlPlaneNodeLabelSelector,
 		controllerContext.EventRecorder,
+		controllerContext.Clock,
 		legacyregistry.DefaultGatherer.(metrics.KubeRegistry),
 		false,
 		featureGateAccessor,

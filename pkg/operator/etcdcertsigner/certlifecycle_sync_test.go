@@ -25,7 +25,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
-	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 
 	"github.com/openshift/library-go/pkg/controller/factory"
 	"github.com/openshift/library-go/pkg/crypto"
@@ -46,8 +46,12 @@ const degradedCondition = "EtcdCertSignerControllerDegraded"
 
 // lifecycleFixture is an EtcdCertSignerController over fake clients.
 type lifecycleFixture struct {
-	client     *fake.Clientset
-	operator   v1helpers.StaticPodOperatorClient
+	client   *fake.Clientset
+	operator v1helpers.StaticPodOperatorClient
+	// clock drives every controller the fixture starts. It starts at the
+	// wall clock, because the legacy sync that some tests seed with reads
+	// the wall clock.
+	clock      *clocktesting.FakePassiveClock
 	signer     *EtcdCertSignerController
 	controller factory.Controller
 	syncCtx    factory.SyncContext
@@ -91,6 +95,7 @@ func newLifecycleFixture(nodes []*corev1.Node) *lifecycleFixture {
 	}
 	return &lifecycleFixture{
 		client: fake.NewSimpleClientset(objects...),
+		clock:  clocktesting.NewFakePassiveClock(time.Now()),
 		operator: v1helpers.NewFakeStaticPodOperatorClient(
 			&operatorv1.StaticPodOperatorSpec{
 				OperatorSpec: operatorv1.OperatorSpec{ManagementState: operatorv1.Managed},
@@ -114,7 +119,7 @@ type controllerOptions struct {
 // clients, replacing any previous one.
 func (f *lifecycleFixture) start(t *testing.T, opts controllerOptions) {
 	t.Helper()
-	recorder := events.NewInMemoryRecorder("test-cert-signer", clock.RealClock{})
+	recorder := events.NewInMemoryRecorder("test-cert-signer", f.clock)
 	kubeInformers, signer, controller, err := f.newController(t, opts, recorder)
 	require.NoError(t, err)
 
@@ -170,6 +175,7 @@ func (f *lifecycleFixture) newController(t *testing.T, opts controllerOptions, r
 		kubeInformers.InformersFor("").Core().V1().Nodes().Lister(),
 		nodeSelector,
 		recorder,
+		f.clock,
 		registry,
 		false,
 		featureGateAccessor,
@@ -932,6 +938,9 @@ func TestCertLifecycleAdoptionIsQuiet(t *testing.T) {
 			require.Contains(t, f.configMap(t, tlshelpers.EtcdAllBundlesConfigMapName).Annotations, BundleRolloutRevisionAnnotation,
 				"the certificates must come from the legacy sync")
 
+			// The legacy sync stamped its certificates with the wall clock,
+			// which has moved on since the fixture's clock was set.
+			f.clock.SetTime(time.Now())
 			f.start(t, controllerOptions{
 				configurablePKI:   true,
 				shortCertRotation: tc.shortCertRotation,
@@ -1031,7 +1040,7 @@ func TestCertLifecycleRequiresPKIProvider(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLifecycleFixture(defaultControlPlaneNodes())
-			recorder := events.NewInMemoryRecorder("test-cert-signer", clock.RealClock{})
+			recorder := events.NewInMemoryRecorder("test-cert-signer", f.clock)
 			_, _, _, err := f.newController(t, controllerOptions{
 				configurablePKI: tc.configurablePKI,
 				provider:        tc.provider,

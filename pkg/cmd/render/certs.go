@@ -64,6 +64,7 @@ func createCertSecrets(nodes []*corev1.Node, enabledFeatureGates, disabledFeatur
 		kubeInformers.InformersFor("").Core().V1().Nodes().Lister(),
 		nodeSelector,
 		recorder,
+		clock.RealClock{},
 		metrics.NewKubeRegistry(),
 		// forceSkipRollout applies to the legacy sync only. With ConfigurablePKI on, every
 		// Secret is missing at render time, so certlifecycle issues everything immediately.

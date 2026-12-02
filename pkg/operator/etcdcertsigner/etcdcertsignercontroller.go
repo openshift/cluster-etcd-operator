@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/component-base/metrics"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 
 	apiannotations "github.com/openshift/api/annotations"
 	operatorv1 "github.com/openshift/api/operator/v1"
@@ -71,6 +72,7 @@ type nodeCertConfigs struct {
 
 type EtcdCertSignerController struct {
 	eventRecorder      events.Recorder
+	clock              clock.PassiveClock
 	kubeClient         kubernetes.Interface
 	operatorClient     v1helpers.StaticPodOperatorClient
 	masterNodeLister   corev1listers.NodeLister
@@ -97,6 +99,7 @@ type EtcdCertSignerController struct {
 	certValidity   tlshelpers.CertValidity
 
 	// configurablePKI selects syncCertLifecycle over the legacy sync.
+	// syncCertLifecycle reads clock once per pass.
 	configurablePKI bool
 	lifecycle       certLifecycleConfig
 	// disableCrossSigning issues the signers without a bridge from their
@@ -117,6 +120,7 @@ func NewEtcdCertSignerController(
 	masterNodeLister corev1listers.NodeLister,
 	masterNodeSelector labels.Selector,
 	eventRecorder events.Recorder,
+	clk clock.PassiveClock,
 	metricsRegistry metrics.KubeRegistry,
 	forceSkipRollout bool,
 	featureGateAccessor featuregates.FeatureGateAccess,
@@ -132,6 +136,7 @@ func NewEtcdCertSignerController(
 		masterNodeLister,
 		masterNodeSelector,
 		eventRecorder,
+		clk,
 		metricsRegistry,
 		forceSkipRollout,
 		featureGateAccessor,
@@ -150,6 +155,7 @@ func newEtcdCertSignerController(
 	masterNodeLister corev1listers.NodeLister,
 	masterNodeSelector labels.Selector,
 	eventRecorder events.Recorder,
+	clk clock.PassiveClock,
 	metricsRegistry metrics.KubeRegistry,
 	forceSkipRollout bool,
 	featureGateAccessor featuregates.FeatureGateAccess,
@@ -248,6 +254,7 @@ func newEtcdCertSignerController(
 
 	c := &EtcdCertSignerController{
 		eventRecorder:      eventRecorder,
+		clock:              clk,
 		kubeClient:         kubeClient,
 		operatorClient:     operatorClient,
 		masterNodeLister:   masterNodeLister,
@@ -294,7 +301,7 @@ func newEtcdCertSignerController(
 
 func (c *EtcdCertSignerController) sync(ctx context.Context, syncCtx factory.SyncContext) error {
 	if c.configurablePKI {
-		return c.syncCertLifecycle(ctx, syncCtx, time.Now())
+		return c.syncCertLifecycle(ctx, syncCtx, c.clock.Now())
 	}
 
 	bootstrapComplete, err := bootstrap.IsBootstrapComplete(c.configmapLister)

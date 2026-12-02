@@ -216,7 +216,7 @@ func (c *EtcdCertSignerController) syncCertLifecycle(ctx context.Context, syncCt
 	} {
 		secret, out := c.syncCertificate(ctx, recorder, signer.spec, certlifecycle.ObserveGates(ctx, signer.spec.Policy.Gates), now)
 		status.add(out)
-		c.reportSignerExpiration(secret, signer.metric)
+		c.reportSignerExpiration(secret, signer.metric, now)
 	}
 
 	// 2. Trust bundles.
@@ -559,7 +559,7 @@ func (c *EtcdCertSignerController) applyAllCerts(ctx context.Context, recorder e
 	return nil
 }
 
-func (c *EtcdCertSignerController) reportSignerExpiration(secret *corev1.Secret, name string) {
+func (c *EtcdCertSignerController) reportSignerExpiration(secret *corev1.Secret, name string, now time.Time) {
 	if secret == nil {
 		return
 	}
@@ -567,7 +567,7 @@ func (c *EtcdCertSignerController) reportSignerExpiration(secret *corev1.Secret,
 	if err != nil {
 		return
 	}
-	c.signerExpirationGauge.WithLabelValues(name).Set(time.Until(chain[0].NotAfter).Hours() / 24)
+	c.signerExpirationGauge.WithLabelValues(name).Set(chain[0].NotAfter.Sub(now).Hours() / 24)
 }
 
 // reconcileSecretMetadata keeps the ownership metadata of an unchanged
