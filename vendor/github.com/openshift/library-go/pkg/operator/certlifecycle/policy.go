@@ -1,13 +1,21 @@
 package certlifecycle
 
-// MetadataMode controls whether a controller reconciles the ownership
-// metadata of its object.
+// MetadataMode controls whether a controller changes the metadata of an
+// object that already exists. An object a controller creates (including one
+// it deletes and recreates to change its type) carries the full
+// CertificateMetadata, labels and annotations, in every mode.
 type MetadataMode int
 
 const (
-	// Reconcile keeps ownership metadata current. It is the zero value.
+	// Reconcile keeps the labels and annotations of CertificateMetadata
+	// current on the existing object, merging them over what is there. It is
+	// the zero value.
 	Reconcile MetadataMode = iota
-	// Preserve leaves existing metadata untouched.
+	// Preserve never changes the metadata of an existing object, except that
+	// a certificate written into it updates the annotations that describe
+	// that certificate (not-before, not-after, issuer and hostnames).
+	// Ownership annotations, the refresh period and labels are left as they
+	// are.
 	Preserve
 )
 
@@ -29,7 +37,7 @@ func Routine() Policy {
 }
 
 // Recovery acts only on unusable certificates: no triggers, no gates, and
-// existing metadata is preserved.
+// the metadata of an existing Secret is preserved (see Preserve).
 func Recovery() Policy {
 	return Policy{Metadata: Preserve}
 }

@@ -28,6 +28,12 @@ type ObservedCertificate struct {
 	TrustedVia *corev1.ConfigMap
 	// Keys is the result of resolving the spec's KeySource.
 	Keys KeyResolution
+	// IssuerKeys is the issuer's key resolution: the result of resolving the
+	// issuer spec's KeySource for the issuer's certificate type. It is used
+	// to tell whether the issuer is about to be reissued. The zero value (nil
+	// Generator, nil Err) means unknown and disables that check. It is
+	// ignored for SelfSigned certificates.
+	IssuerKeys KeyResolution
 	// Hostnames is the result of one call to the template's
 	// HostnameSource.Get, for serving and peer templates. It is ignored for
 	// other templates.
@@ -102,6 +108,10 @@ type CertificatePlan struct {
 //     reissuing could not fix it;
 //   - otherwise the policy's triggers run, and none firing keeps the
 //     certificate;
+//   - a certificate whose issuer is itself about to be reissued for key
+//     drift waits (gate "IssuerPending") instead of issuing twice: the
+//     issuer's own policy has the KeyDrift trigger and it fires for the
+//     issuer's chain and obs.IssuerKeys;
 //   - a self-signed certificate, or one whose new chain keeps the trust
 //     anchor its current chain has, is reissued without consulting gates;
 //   - otherwise every gate must be open, and any closed gate makes the plan
@@ -168,6 +178,13 @@ func PlanCertificate(spec Certificate, obs ObservedCertificate, now time.Time) C
 		return issue(spec, in, reasons)
 	}
 
+	// An issuer about to be reissued for key drift would make this issuance
+	// stale at once: wait for it. Its rotation requeues the controller, and
+	// IssuerChanged then fires.
+	if pending := issuerPending(spec, obs.IssuerKeys, in.IssuerChain, refs.Secret, now); pending != nil {
+		return CertificatePlan{Action: ActionWait, Reasons: reasons, Waiting: []GateResult{*pending}}
+	}
+
 	gateCtx := GateContext{
 		Certificate: spec,
 		Current:     in.Chain,
@@ -205,6 +222,40 @@ func PlanCertificate(spec Certificate, obs ObservedCertificate, now time.Time) C
 		return CertificatePlan{Action: ActionWait, Reasons: reasons, Waiting: closed, RecheckAt: recheckAt}
 	}
 	return issue(spec, in, reasons)
+}
+
+// issuerPending returns the waiting result of a certificate whose issuer
+// would itself be reissued for key drift, or nil when it would not or that
+// cannot be told: the issuer's keys are unknown or failed to resolve, or its
+// policy has no KeyDrift trigger. Only the immediate issuer is checked.
+func issuerPending(spec Certificate, issuerKeys KeyResolution, issuerChain []*x509.Certificate, issuerRef ObjectRef, now time.Time) *GateResult {
+	if issuerKeys.Err != nil || issuerKeys.Generator == nil || len(issuerChain) == 0 {
+		return nil
+	}
+	issuer, ok := spec.IssuerSpec()
+	if !ok {
+		return nil
+	}
+	keyDrift := KeyDrift().Name()
+	in := TriggerInput{
+		Spec:  issuer,
+		Chain: issuerChain,
+		Key:   issuerChain[0].PublicKey,
+		Keys:  issuerKeys,
+		Now:   now,
+	}
+	for _, t := range issuer.Policy.Triggers {
+		if t == nil || t.Name() != keyDrift {
+			continue
+		}
+		if why := t.Fire(in); why != "" {
+			return &GateResult{
+				Gate:   "IssuerPending",
+				Reason: fmt.Sprintf("issuer %s/%s will be reissued: %s", issuerRef.Namespace, issuerRef.Name, why),
+			}
+		}
+	}
+	return nil
 }
 
 // issuerUntrusted is the waiting result of a certificate whose chain does not
@@ -343,7 +394,12 @@ func previousCA(secret *corev1.Secret) *crypto.CA {
 	return ca
 }
 
-// parseTrustBundle returns the certificates in the bundle ConfigMap.
+// parseTrustBundle returns the certificates in the bundle ConfigMap. It reads
+// the bundle as PlanTrustBundle does: blocks that are not certificates or do
+// not parse are skipped, so one bad block does not cost consumers the valid
+// certificates around it while the trust bundle controller repairs it. It
+// fails only when the ConfigMap or its key is missing or empty, or when no
+// certificate parses.
 func parseTrustBundle(cm *corev1.ConfigMap) ([]*x509.Certificate, error) {
 	if cm == nil {
 		return nil, errors.New("configmap doesn't exist")
@@ -352,5 +408,9 @@ func parseTrustBundle(cm *corev1.ConfigMap) ([]*x509.Certificate, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("missing %s", BundleDataKey)
 	}
-	return ParseChain([]byte(data))
+	certs, discarded := parseBundle([]byte(data))
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("%s holds no parsable certificate (%d blocks discarded)", BundleDataKey, discarded)
+	}
+	return certs, nil
 }

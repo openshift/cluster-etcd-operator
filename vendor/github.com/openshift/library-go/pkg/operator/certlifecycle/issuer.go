@@ -21,6 +21,9 @@ type issuedBy struct {
 	issuerType pki.CertificateType
 	// trustedVia is the ConfigMap consumers use to trust the issuer.
 	trustedVia ObjectRef
+	// spec is a copy of the issuer's spec. It is a pointer so issuedBy stays
+	// comparable.
+	spec *Certificate
 }
 
 func (issuedBy) isIssuer() {}
@@ -37,6 +40,7 @@ func IssuedBy(issuer Certificate, trustedVia TrustBundle) Issuer {
 	ib := issuedBy{
 		secret:     issuer.Secret,
 		trustedVia: trustedVia.ConfigMap,
+		spec:       &issuer,
 	}
 	if issuer.Template != nil {
 		ib.issuerType = issuer.Template.certificateType()
