@@ -7,7 +7,6 @@ import (
 	"net"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -635,10 +634,8 @@ func TestCertLifecycleSignerRotationWithBridge(t *testing.T) {
 	before := leafData(t, f, "cp-0", "cp-1", "cp-2")
 	oldRoot := parseChain(t, f.secret(t, tlshelpers.EtcdSignerCertSecretName))[0]
 
-	// A CA is named after its Secret and the second it was issued. A root
-	// reissued within the same second has the old root's subject, so its
-	// bridge names itself as issuer and is not recognized as a bridge.
-	waitPastCAName(t, oldRoot)
+	// Reissued within the same second as the old root: CA names must still
+	// differ, or the bridge would not be recognized.
 	f.forceRegenerate(t, tlshelpers.EtcdSignerCertSecretName)
 	f.client.ClearActions()
 	f.sync(t)
@@ -1057,17 +1054,6 @@ func TestCertLifecycleGateOff(t *testing.T) {
 	require.Contains(t, allBundles.Annotations, BundleRolloutRevisionAnnotation)
 	// And aggregates the node certificates only.
 	require.Equal(t, expectedAllCertsKeys("cp-0", "cp-1", "cp-2"), dataKeys(f.secret(t, tlshelpers.EtcdAllCertsSecretName).Data))
-}
-
-// waitPastCAName returns once the wall clock is past the second in the
-// "<namespace>_<name>@<unix seconds>" common name of ca.
-func waitPastCAName(t *testing.T, ca *x509.Certificate) {
-	t.Helper()
-	at := strings.LastIndex(ca.Subject.CommonName, "@")
-	require.Positive(t, at, "unexpected CA name %q", ca.Subject.CommonName)
-	issued, err := strconv.ParseInt(ca.Subject.CommonName[at+1:], 10, 64)
-	require.NoError(t, err)
-	time.Sleep(time.Until(time.Unix(issued+1, 0)))
 }
 
 func containsIP(ips []net.IP, want string) bool {
