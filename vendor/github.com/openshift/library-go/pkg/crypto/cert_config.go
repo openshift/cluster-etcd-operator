@@ -122,7 +122,8 @@ func CrossSignCA(target *TLSCertificateConfig, previous *CA, opts ...Certificate
 
 	targetCert := target.Certs[0]
 	previousCert := previous.Config.Certs[0]
-	if now := o.now(); !now.Before(previousCert.NotAfter) {
+	now := o.now()
+	if !now.Before(previousCert.NotAfter) {
 		return nil, fmt.Errorf("cross-signing CA %q expired at %s", previousCert.Subject.CommonName, previousCert.NotAfter.UTC().Format(time.RFC3339))
 	}
 
@@ -130,8 +131,8 @@ func CrossSignCA(target *TLSCertificateConfig, previous *CA, opts ...Certificate
 		RawSubject:            targetCert.RawSubject,
 		SubjectKeyId:          targetCert.SubjectKeyId,
 		AuthorityKeyId:        previousCert.SubjectKeyId,
-		NotBefore:             o.now().Add(-1 * time.Second),
-		NotAfter:              o.now().Add(o.lifetime),
+		NotBefore:             now.Add(-1 * time.Second),
+		NotAfter:              now.Add(o.lifetime),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              KeyUsageForPublicKey(targetCert.PublicKey) | x509.KeyUsageCertSign,

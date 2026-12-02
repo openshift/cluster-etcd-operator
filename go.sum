@@ -219,8 +219,8 @@ github.com/robfig/cron/v3 v3.0.1/go.mod h1:eQICP3HwyT7UooqI/z+Ov+PtYAWygg1TEWWzG
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
-github.com/sanchezl/library-go v0.0.0-20261202161818-a78b4aec00aa h1:VU+qbESvynPcjLLaK+BlrnP2Y4ROEtmk8jpNbCuuSjU=
-github.com/sanchezl/library-go v0.0.0-20261202161818-a78b4aec00aa/go.mod h1:fACHtMtxT9lmR+SfRTOgqdR3wL5Dqi/QLKE3cIja7Rw=
+github.com/sanchezl/library-go v0.0.0-20261202163418-3327039ed783 h1:fVORUkRUmmMfXs51GbeZ7xrQfE9x+zUUKEVKkRYPG9s=
+github.com/sanchezl/library-go v0.0.0-20261202163418-3327039ed783/go.mod h1:fACHtMtxT9lmR+SfRTOgqdR3wL5Dqi/QLKE3cIja7Rw=
 github.com/sirupsen/logrus v1.8.1/go.mod h1:yWOB1SBYBC5VeMP7gHvWumXLIWorT60ONWic61uBYv0=
 github.com/sirupsen/logrus v1.9.4 h1:TsZE7l11zFCLZnZ+teH4Umoq5BhEIfIzfRDZ1Uzql2w=
 github.com/sirupsen/logrus v1.9.4/go.mod h1:ftWc9WdOfJ0a92nsE2jF5u5ZwH8Bv2zdeOC42RjbV2g=

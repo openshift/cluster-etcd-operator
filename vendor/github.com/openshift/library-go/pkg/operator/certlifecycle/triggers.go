@@ -45,33 +45,70 @@ type trigger struct {
 func (t trigger) Name() string                { return t.name }
 func (t trigger) Fire(in TriggerInput) string { return t.fire(in) }
 
+// timedTrigger fires once a point in time is reached. A Keep plan rechecks
+// at that point instead of waiting for the next resync.
+type timedTrigger struct {
+	name string
+	// at returns when the trigger fires; in.Chain is not empty.
+	at func(in TriggerInput) time.Time
+	// reason returns why it fired.
+	reason func(in TriggerInput) string
+}
+
+func (t timedTrigger) Name() string { return t.name }
+
+func (t timedTrigger) Fire(in TriggerInput) string {
+	if len(in.Chain) == 0 || in.Now.Before(t.at(in)) {
+		return ""
+	}
+	return t.reason(in)
+}
+
 // Due fires once the certificate is older than Lifetime.RenewAfter.
 func Due() Trigger {
-	return trigger{name: "Due", fire: func(in TriggerInput) string {
-		if len(in.Chain) == 0 {
-			return ""
-		}
-		at := in.Chain[0].NotBefore.Add(in.Spec.Lifetime.RenewAfter)
-		if in.Now.Before(at) {
-			return ""
-		}
-		return fmt.Sprintf("certificate is older than the renewal age %v", in.Spec.Lifetime.RenewAfter)
-	}}
+	return timedTrigger{
+		name: "Due",
+		at: func(in TriggerInput) time.Time {
+			return in.Chain[0].NotBefore.Add(in.Spec.Lifetime.RenewAfter)
+		},
+		reason: func(in TriggerInput) string {
+			return fmt.Sprintf("certificate is older than the renewal age %v", in.Spec.Lifetime.RenewAfter)
+		},
+	}
 }
 
 // NearExpiry fires once fraction of the certificate's validity has elapsed.
 func NearExpiry(fraction float64) Trigger {
-	return trigger{name: "NearExpiry", fire: func(in TriggerInput) string {
-		if len(in.Chain) == 0 {
-			return ""
+	return timedTrigger{
+		name: "NearExpiry",
+		at: func(in TriggerInput) time.Time {
+			leaf := in.Chain[0]
+			return leaf.NotBefore.Add(time.Duration(fraction * float64(leaf.NotAfter.Sub(leaf.NotBefore))))
+		},
+		reason: func(TriggerInput) string {
+			return fmt.Sprintf("%.0f%% of the certificate's validity has elapsed", fraction*100)
+		},
+	}
+}
+
+// nextTransition returns the earliest time after in.Now at which the
+// certificate in in, which is usable and fires none of triggers, stops being
+// kept: when one of the timed triggers among triggers fires, or when it
+// expires and becomes unusable. Triggers that do not depend on time fire
+// only on an input change, which requeues the caller anyway.
+func nextTransition(triggers []Trigger, in TriggerInput) time.Time {
+	if len(in.Chain) == 0 {
+		return time.Time{}
+	}
+	next := in.Chain[0].NotAfter
+	for _, t := range triggers {
+		if timed, ok := t.(timedTrigger); ok {
+			if at := timed.at(in); at.After(in.Now) {
+				next = earliest(next, at)
+			}
 		}
-		leaf := in.Chain[0]
-		at := leaf.NotBefore.Add(time.Duration(fraction * float64(leaf.NotAfter.Sub(leaf.NotBefore))))
-		if in.Now.Before(at) {
-			return ""
-		}
-		return fmt.Sprintf("%.0f%% of the certificate's validity has elapsed", fraction*100)
-	}}
+	}
+	return next
 }
 
 // KeyDrift fires when the certificate's key no longer matches the key

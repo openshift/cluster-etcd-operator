@@ -134,7 +134,7 @@ func Issue(spec Certificate, in IssueInput, now time.Time) (*IssuedCertificate, 
 	}
 
 	opts := []crypto.CertificateOption{
-		crypto.WithNow(func() time.Time { return now }),
+		crypto.WithNow(now),
 		crypto.WithLifetime(validity),
 	}
 

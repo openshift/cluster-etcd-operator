@@ -162,7 +162,7 @@ func TrustSettled(minAge MinAge) Gate {
 		if in.Now.Before(settledAt) {
 			// The reason must not depend on Now: controllers deduplicate
 			// waiting events and condition messages on it.
-			r.Reason = fmt.Sprintf("anchor %q trusted since %s, settles at %s", name, in.Anchor.NotBefore.UTC().Format(time.RFC3339), settledAt.UTC().Format(time.RFC3339))
+			r.Reason = fmt.Sprintf("anchor %q issued at %s, settles at %s", name, in.Anchor.NotBefore.UTC().Format(time.RFC3339), settledAt.UTC().Format(time.RFC3339))
 			r.RecheckAt = settledAt
 			return r
 		}

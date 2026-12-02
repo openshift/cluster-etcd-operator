@@ -117,6 +117,17 @@ func verifyAgainst(c *x509.Certificate, intermediates, bundle []*x509.Certificat
 	return err
 }
 
+// notYetValidUntil returns the NotBefore of the certificate a verifyAgainst
+// error reports as not yet valid at now, or the zero time when the error is
+// anything else.
+func notYetValidUntil(err error, now time.Time) time.Time {
+	var invalid x509.CertificateInvalidError
+	if errors.As(err, &invalid) && invalid.Reason == x509.Expired && invalid.Cert != nil && now.Before(invalid.Cert.NotBefore) {
+		return invalid.Cert.NotBefore
+	}
+	return time.Time{}
+}
+
 // describeVerifyError describes a verifyAgainst error without the time it ran
 // at, so that the description stays the same while the cause does.
 func describeVerifyError(err error, now time.Time) string {

@@ -49,10 +49,10 @@ func WithExtensions(fns ...CertificateExtensionFunc) CertificateOption {
 	}
 }
 
-// WithNow sets the clock used to compute the certificate validity window.
-// It defaults to time.Now.
-func WithNow(now func() time.Time) CertificateOption {
+// WithNow pins the instant used to compute the certificate validity window.
+// It defaults to the current time.
+func WithNow(now time.Time) CertificateOption {
 	return func(o *CertificateOptions) {
-		o.now = now
+		o.now = func() time.Time { return now }
 	}
 }
