@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/component-base/metrics"
 	"k8s.io/component-base/metrics/legacyregistry"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -471,6 +472,60 @@ func TestCertLifecycleSyncFromEmpty(t *testing.T) {
 	f.client.ClearActions()
 	f.sync(t)
 	require.Empty(t, objectWrites(f.client.Actions()))
+}
+
+// recordingSyncContext records the delays a sync requeues with.
+type recordingSyncContext struct {
+	factory.SyncContext
+	queue *recordingQueue
+}
+
+func (r recordingSyncContext) Queue() workqueue.RateLimitingInterface { return r.queue }
+
+type recordingQueue struct {
+	workqueue.RateLimitingInterface
+	addAfter []time.Duration
+}
+
+func (q *recordingQueue) AddAfter(item interface{}, d time.Duration) {
+	q.addAfter = append(q.addAfter, d)
+	q.RateLimitingInterface.AddAfter(item, d)
+}
+
+func TestCertLifecycleKeepPassRequeuesAtNextTransition(t *testing.T) {
+	f := setupCertLifecycle(t, true, defaultControlPlaneNodes())
+	f.sync(t)
+	f.clock.SetTime(f.clock.Now().Add(10 * time.Minute))
+
+	// Every certificate is kept, so only their next transitions requeue.
+	f.client.ClearActions()
+	queue := &recordingQueue{RateLimitingInterface: f.syncCtx.Queue()}
+	require.NoError(t, f.controller.Sync(context.TODO(), recordingSyncContext{SyncContext: f.syncCtx, queue: queue}))
+	require.Empty(t, objectWrites(f.client.Actions()))
+
+	// With short cert rotation the earliest transition is the first
+	// certificate becoming due: a leaf renews after 90 minutes, sooner than
+	// its NearExpiry point and its expiry, and sooner than the signers.
+	lifetimes := f.signer.lifecycle.lifetimes
+	renewAt := map[string]time.Duration{
+		tlshelpers.EtcdSignerCertSecretName:        lifetimes.Signer.RenewAfter,
+		tlshelpers.EtcdMetricsSignerCertSecretName: lifetimes.Signer.RenewAfter,
+		tlshelpers.EtcdClientCertSecretName:        lifetimes.Leaf.RenewAfter,
+		tlshelpers.EtcdMetricsClientCertSecretName: lifetimes.Leaf.RenewAfter,
+	}
+	for _, node := range []string{"cp-0", "cp-1", "cp-2"} {
+		for _, name := range nodeSecretNames(node) {
+			renewAt[name] = lifetimes.Leaf.RenewAfter
+		}
+	}
+	var earliest time.Time
+	for name, renewAfter := range renewAt {
+		at := parseChain(t, f.secret(t, name))[0].NotBefore.Add(renewAfter)
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	require.Equal(t, []time.Duration{earliest.Sub(f.clock.Now())}, queue.addAfter)
 }
 
 // signerRotation describes the rotation of one signer.

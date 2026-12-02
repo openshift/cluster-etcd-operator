@@ -98,7 +98,9 @@ type outcome struct {
 	err error
 	// waiting describes the closed gates of a Wait plan.
 	waiting string
-	// recheckAt is when a closed gate asked to be evaluated again.
+	// recheckAt is when to plan again although nothing changed: when a
+	// closed gate asked to be evaluated again, or when a kept certificate
+	// next becomes due, near expiry or expired.
 	recheckAt time.Time
 }
 
@@ -158,8 +160,7 @@ func (s *syncStatus) condition() operatorv1.OperatorCondition {
 	}
 }
 
-// recheckAt is the earliest time a closed gate asked to be evaluated again,
-// or zero.
+// recheckAt is the earliest recheck time of the outcomes, or zero.
 func (s *syncStatus) recheckAt() time.Time {
 	var at time.Time
 	for _, o := range s.outcomes {
@@ -306,7 +307,7 @@ func (c *EtcdCertSignerController) syncCertLifecycle(ctx context.Context, syncCt
 	return c.finishCertLifecycle(ctx, syncCtx, now, &status)
 }
 
-// finishCertLifecycle reports the condition, requeues for the earliest gate
+// finishCertLifecycle reports the condition, requeues for the earliest
 // recheck and returns the sync errors.
 func (c *EtcdCertSignerController) finishCertLifecycle(ctx context.Context, syncCtx factory.SyncContext, now time.Time, status *syncStatus) error {
 	if at := status.recheckAt(); !at.IsZero() {
@@ -385,6 +386,10 @@ func (c *EtcdCertSignerController) syncCertificate(ctx context.Context, recorder
 
 	case certlifecycle.ActionWait:
 		out.waiting = joinWaiting(plan.Waiting)
+		out.recheckAt = plan.RecheckAt
+
+	case certlifecycle.ActionKeep:
+		// Renew when a timed trigger fires rather than on the next resync.
 		out.recheckAt = plan.RecheckAt
 	}
 
