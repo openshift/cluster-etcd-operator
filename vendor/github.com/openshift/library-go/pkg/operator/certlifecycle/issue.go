@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -182,7 +184,7 @@ func issueCA(spec Certificate, tmpl CATemplate, in IssueInput, issuer *crypto.CA
 	if issuer != nil {
 		caOpts = append(caOpts, crypto.WithSigner(issuer))
 	}
-	name := fmt.Sprintf("%s_%s@%d", spec.Secret.Namespace, spec.Secret.Name, now.Unix())
+	name := caName(spec, now, in.PreviousChain)
 	cfg, err := crypto.NewSigningCertificate(name, in.Keys, caOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("issuing CA certificate: %w", err)
@@ -213,6 +215,27 @@ func issueCA(spec Certificate, tmpl CATemplate, in IssueInput, issuer *crypto.CA
 	}
 	issued.SkippedBridges = skipped
 	return issued, nil
+}
+
+// caName returns the common name of a new CA for spec: "<namespace>_<name>@<unix
+// seconds>", as certrotation names its signers. The suffix is now, but never
+// at or below the suffix of a generation already in previous: a CA reissued
+// within the same second as the one it replaces, or by a host whose clock is
+// behind, would otherwise share its subject, and its bridge (which carries
+// the new CA's subject) would not be told apart from it.
+func caName(spec Certificate, now time.Time, previous []*x509.Certificate) string {
+	prefix := fmt.Sprintf("%s_%s@", spec.Secret.Namespace, spec.Secret.Name)
+	suffix := now.Unix()
+	for _, c := range previous {
+		s, ok := strings.CutPrefix(c.Subject.CommonName, prefix)
+		if !ok {
+			continue
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n >= suffix {
+			suffix = n + 1
+		}
+	}
+	return prefix + strconv.FormatInt(suffix, 10)
 }
 
 // crossSigns reports whether a reissued CA gets a bridge from previous:
