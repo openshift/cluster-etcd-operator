@@ -40,8 +40,8 @@ type Ownership struct {
 // Certificate describes one certificate stored in a Secret and the controller
 // that keeps it current.
 type Certificate struct {
-	// Name is the logical identity of the controller: it names the
-	// <Name>Degraded condition, events and metrics.
+	// Name is the logical identity of the controller: the controller is
+	// <Name>Certificate and writes the <Name>CertificateDegraded condition.
 	Name string
 	// Secret is the owned Secret.
 	Secret ObjectRef
@@ -122,8 +122,8 @@ const (
 // TrustBundle describes a CA bundle stored in a ConfigMap and the controller
 // that keeps it current.
 type TrustBundle struct {
-	// Name is the logical identity of the controller: it names the
-	// <Name>Degraded condition, events and metrics.
+	// Name is the logical identity of the controller: the controller is
+	// <Name>TrustBundle and writes the <Name>TrustBundleDegraded condition.
 	Name string
 	// ConfigMap is the owned ConfigMap.
 	ConfigMap ObjectRef
