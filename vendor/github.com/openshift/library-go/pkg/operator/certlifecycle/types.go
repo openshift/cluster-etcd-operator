@@ -114,8 +114,10 @@ const (
 	// RoutineBundle is the default mode.
 	RoutineBundle BundleMode = iota
 	// RecoveryBundle is the mode used by recovery controllers. It never
-	// changes the metadata of an existing ConfigMap; a ConfigMap it creates
-	// carries the full TrustBundleMetadata.
+	// removes certificates, not even expired ones, and never changes the
+	// metadata of an existing ConfigMap; a ConfigMap it creates carries the
+	// full TrustBundleMetadata. It leaves a bridged rotation to the routine
+	// controller for RecoveryBundleDelay.
 	RecoveryBundle
 )
 

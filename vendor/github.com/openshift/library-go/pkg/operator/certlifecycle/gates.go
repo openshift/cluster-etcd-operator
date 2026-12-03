@@ -179,22 +179,32 @@ func BridgeAvailable() Gate {
 		var r GateResult
 		// A leaf under an intermediate benefits from its root's bridge.
 		for _, c := range directChain(in.IssuerChain) {
-			for _, b := range bridgesFor(c, in.IssuerChain) {
-				if !in.Now.Before(b.NotAfter) {
-					continue
-				}
-				for _, t := range in.TrustedVia {
-					if in.Now.Before(t.NotAfter) && bytes.Equal(b.RawIssuer, t.RawSubject) && b.CheckSignatureFrom(t) == nil {
-						r.Open = true
-						r.Reason = fmt.Sprintf("%q is bridged by %q, which consumers already trust", c.Subject.CommonName, t.Subject.CommonName)
-						return r
-					}
-				}
+			if t := trustedBridgeIssuer(c, in.IssuerChain, in.TrustedVia, in.Now); t != nil {
+				r.Open = true
+				r.Reason = fmt.Sprintf("%q is bridged by %q, which consumers already trust", c.Subject.CommonName, t.Subject.CommonName)
+				return r
 			}
 		}
 		r.Reason = "no unexpired bridge to a certificate in the trust bundle"
 		return r
 	})
+}
+
+// trustedBridgeIssuer returns the unexpired certificate in trusted that signed
+// an unexpired bridge for c found in chain, or nil if there is none: consumers
+// holding trusted can then verify c's certificates through the bridge.
+func trustedBridgeIssuer(c *x509.Certificate, chain, trusted []*x509.Certificate, now time.Time) *x509.Certificate {
+	for _, b := range bridgesFor(c, chain) {
+		if !now.Before(b.NotAfter) {
+			continue
+		}
+		for _, t := range trusted {
+			if now.Before(t.NotAfter) && bytes.Equal(b.RawIssuer, t.RawSubject) && b.CheckSignatureFrom(t) == nil {
+				return t
+			}
+		}
+	}
+	return nil
 }
 
 // AnyOf is open when any child gate is open.

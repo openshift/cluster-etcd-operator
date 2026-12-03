@@ -170,4 +170,4 @@ replace (
 	vbom.ml/util => github.com/fvbommel/util v0.0.0-20180919145318-efcd4e0f9787
 )
 
-replace github.com/openshift/library-go => github.com/sanchezl/library-go v0.0.0-20261202170325-9329bc00065b
+replace github.com/openshift/library-go => github.com/sanchezl/library-go v0.0.0-20261203174719-d9525ed1445e

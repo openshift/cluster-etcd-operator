@@ -49,7 +49,24 @@ type TrustBundlePlan struct {
 	Discarded int
 	// Problem explains BundleBlocked.
 	Problem error
+	// Deferred lists current source certificates that a RecoveryBundle left
+	// out for now; see RecoveryBundleDelay.
+	Deferred []*x509.Certificate
+	// RecheckAt is when to plan again although no input changed: when the
+	// earliest deferred certificate is due. Zero means wait for the next
+	// input change.
+	RecheckAt time.Time
 }
+
+// RecoveryBundleDelay is how long a RecoveryBundle leaves a missing current
+// source certificate to the routine controller when consumers can already
+// verify it: the stored bundle holds a certificate that signed an unexpired
+// bridge for it. The delay is measured from the certificate's NotBefore and
+// covers maxClockSkew between the two writers plus the routine controller's
+// reaction time. Without a bridge, or once the delay has passed, recovery adds
+// the certificate itself: the routine controller is either not running or the
+// certificate cannot be verified any other way.
+const RecoveryBundleDelay = 10 * time.Minute
 
 // PlanTrustBundle decides the contents of a CA bundle. The result is the
 // stored bundle plus the current certificate of every source, minus expired
@@ -57,6 +74,11 @@ type TrustBundlePlan struct {
 // current source certificates are ever added, so a certificate that was
 // pruned is never resurrected from a source's older generations. It never
 // produces an empty bundle.
+//
+// In RecoveryBundle mode a missing current source certificate that is
+// bridged into the stored bundle and younger than RecoveryBundleDelay is left
+// out (Deferred), so a routine rotation is written once, by the routine
+// controller, which also prunes expired certificates in the same write.
 //
 // The stored bundle is parsed block by block: blocks that are not
 // certificates or do not parse are dropped and counted in Discarded, and the
@@ -68,6 +90,7 @@ func PlanTrustBundle(spec TrustBundle, obs ObservedTrustBundle, now time.Time) T
 	}
 
 	var current []*x509.Certificate
+	var chains [][]*x509.Certificate
 	for _, src := range spec.Trusts {
 		ref := src.Secret
 		secret := obs.Sources[ref]
@@ -79,6 +102,7 @@ func PlanTrustBundle(spec TrustBundle, obs ObservedTrustBundle, now time.Time) T
 			return blockedBundle(fmt.Errorf("source secret %s/%s: tls.crt: %w", ref.Namespace, ref.Name, err))
 		}
 		current = append(current, chain[0])
+		chains = append(chains, chain)
 	}
 
 	var existing []*x509.Certificate
@@ -89,6 +113,22 @@ func PlanTrustBundle(spec TrustBundle, obs ObservedTrustBundle, now time.Time) T
 		// A block that does not parse must not cost the bundle the valid
 		// certificates around it.
 		existing, discarded = parseBundle([]byte(stored))
+	}
+
+	var deferred []*x509.Certificate
+	var recheckAt time.Time
+	if spec.Mode == RecoveryBundle {
+		var kept []*x509.Certificate
+		for i, c := range current {
+			due := c.NotBefore.Add(RecoveryBundleDelay)
+			if !InBundle(c, existing) && now.Before(due) && trustedBridgeIssuer(c, chains[i], existing, now) != nil {
+				deferred = append(deferred, c)
+				recheckAt = earliest(recheckAt, due)
+				continue
+			}
+			kept = append(kept, c)
+		}
+		current = kept
 	}
 
 	var final []*x509.Certificate
@@ -116,7 +156,7 @@ func PlanTrustBundle(spec TrustBundle, obs ObservedTrustBundle, now time.Time) T
 		return blockedBundle(fmt.Errorf("encoding trust bundle: %w", err))
 	}
 
-	plan := TrustBundlePlan{Action: BundleWrite, Data: string(bundlePEM), Discarded: discarded}
+	plan := TrustBundlePlan{Action: BundleWrite, Data: string(bundlePEM), Discarded: discarded, Deferred: deferred, RecheckAt: recheckAt}
 	if plan.Data == stored && discarded == 0 {
 		plan.Action = BundleKeep
 	}
