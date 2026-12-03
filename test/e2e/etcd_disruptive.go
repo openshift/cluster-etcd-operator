@@ -314,7 +314,6 @@ var _ = g.Describe("[sig-etcd] cluster-etcd-operator", func() {
 		g.By("Recording initial signer certificate dates")
 		secret, err := cs.CoreV1Interface.Secrets("openshift-etcd").Get(ctx, "etcd-signer", metav1.GetOptions{})
 		o.Expect(err).NotTo(o.HaveOccurred())
-		notBefore0 := secret.Annotations["auth.openshift.io/certificate-not-before"]
 		notAfter0 := secret.Annotations["auth.openshift.io/certificate-not-after"]
 		o.Expect(notAfter0).NotTo(o.BeEmpty())
 		fmt.Fprintf(g.GinkgoWriter, "initial certificate-not-after: %s\n", notAfter0)
@@ -333,8 +332,8 @@ var _ = g.Describe("[sig-etcd] cluster-etcd-operator", func() {
 			o.Expect(err).NotTo(o.HaveOccurred(), "cluster not healthy after auto rotation")
 		})
 
-		g.By("Setting certificate-not-after to notBefore to trigger rotation")
-		secret.Annotations["auth.openshift.io/certificate-not-after"] = notBefore0
+		g.By("Setting certificate-not-after to force-regeneration to trigger rotation")
+		secret.Annotations["auth.openshift.io/certificate-not-after"] = "force-regeneration"
 		_, err = cs.CoreV1Interface.Secrets("openshift-etcd").Update(ctx, secret, metav1.UpdateOptions{})
 		o.Expect(err).NotTo(o.HaveOccurred())
 

@@ -876,12 +876,35 @@ Metrics client cert updates are handled by Prometheus dynamically and do not req
 
 Auto-rotation before expiry is still supported, certificates will rotate once they reach 2.5 months (or 2.2 years) of their 3-year lifetime.
 
+To force regeneration of a certificate or signer without deleting it, set the `auth.openshift.io/certificate-not-after`
+annotation on its secret to the sentinel value `force-regeneration`:
+
+```
+$ oc annotate --overwrite secret -n openshift-etcd etcd-signer auth.openshift.io/certificate-not-after=force-regeneration
+```
+
+The operator replaces the secret and writes a real expiry back into the annotation. With the ConfigurablePKI feature gate
+enabled (certlifecycle), `force-regeneration` is the only value of this annotation that triggers a manual regeneration.
+With the gate off, any value that cannot be parsed as a timestamp is treated as a bad expiry and also triggers regeneration,
+so the sentinel works on both paths.
+
+Note that on the certlifecycle path deleting a secret leaves its certificate missing and the sentinel makes it unusable, so
+either one bypasses every gate described under "Signers" below. Deleting or annotating a leaf (for example `etcd-peer-<node>`
+or `etcd-client`) while a signer rotation is in flight and no cross-sign bridge is available reissues it from the new signer
+before the revisioned `etcd-all-bundles` contains the new root, and etcd peers will report "unknown certificate authority".
+Regenerate signers either way, but delete or annotate leaves only when no signer rotation is in flight: the message of the
+`EtcdCertSignerControllerDegraded` condition lists the leaves waiting on a gate. The legacy path keeps its revision gate on
+leaves, so this caveat does not apply there.
+
 ### Signers
 
 The CA signers used to sign the certificates are now exclusively read from `openshift-etcd`, meaning, during the upgrade to 4.17
 the CEO will automatically rotate signers for the very first time on its own.  
 
 To facilitate this, the `etcd-cert-signer-controller` implements a two-phase static pod rollout. 
+
+Phase one, phase two and the exceptions below describe the legacy path, with the ConfigurablePKI feature gate disabled. The
+certlifecycle path is described under "With ConfigurablePKI enabled" at the end of this section.
 
 ***Phase one*** happens when a signer secret is updated/rotated, removed or when the upgrade from 4.16 to 4.17 happens. 
 This will, in turn, cause the public key bundles to update and start a new rollout with this bundle.
@@ -921,6 +944,27 @@ We only allow to skip this gating during three phases:
 
 In the last case ("vertical scaling"), we only allow to generate new leaf certificates to not block the new node from joining the cluster. 
 Signer and bundle rotations are not possible during that phase. 
+
+***With ConfigurablePKI enabled (certlifecycle)***
+
+When the ConfigurablePKI feature gate is enabled, the signer and its leaf certificates are managed by library-go's
+`certlifecycle` package and the description above is replaced by the following. The `openshift.io/ceo-bundle-rollout-revision`
+annotation is neither written nor read on this path, so lowering or removing it has no effect. After adoption from the legacy
+path the annotation may remain on `etcd-all-bundles` with a stale value; the certlifecycle path ignores it.
+
+After a signer changes, the leaf certificates of `etcd-signer` (peer, serving and etcd-client) wait until either of the
+following is true (`AnyOf(BridgeAvailable, RevisionRolledOut)`):
+* a cross-sign bridge is available, so certificates issued by the new signer are also trusted through the old root. Cross-signing is on by default, so normally the bridge opens the gate immediately.
+* every node runs a static pod revision whose `openshift-etcd/etcd-all-bundles-<revision>` configmap contains the new root under the key `server-ca-bundle.crt` (`RevisionRolledOut`).
+
+Leaf certificates of `etcd-metric-signer` use the same gate, with the key `metrics-ca-bundle.crt`.
+
+Missing or unusable certificates bypass the gates. This includes a deleted secret and a certificate annotated with `force-regeneration`. A node IP change reissues that node's certificates without a gate, except
+while the signer's leaves are already waiting for a new root: in that case peer and serving certificates wait with them, while
+serving-metrics certificates are reissued if their signer is unchanged.
+
+Status is reported through the single `EtcdCertSignerControllerDegraded` condition. When it is True, the message lists the
+blocked objects. When it is False, the message lists the objects that are waiting on a gate.
 
 ### Bundles
 

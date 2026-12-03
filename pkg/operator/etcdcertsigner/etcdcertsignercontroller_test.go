@@ -617,6 +617,7 @@ func setupController(t *testing.T, objects []runtime.Object, forceSkipRollout bo
 		kubeInformerForNamespace.InformersFor("").Core().V1().Nodes().Lister(),
 		nodeSelector,
 		recorder,
+		clock.RealClock{},
 		registry,
 		forceSkipRollout,
 		featureGateAccessor,

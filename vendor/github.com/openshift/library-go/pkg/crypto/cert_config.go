@@ -14,6 +14,11 @@ import (
 // KeyPairGenerator generates a cryptographic key pair.
 type KeyPairGenerator interface {
 	GenerateKeyPair() (crypto.PublicKey, crypto.PrivateKey, error)
+	// Matches returns nil if pub is consistent with a key pair
+	// that a generator with the same parameters would
+	// produce. Returns a non-nil error describing the mismatch
+	// otherwise.
+	Matches(pub crypto.PublicKey) error
 }
 
 // NewSigningCertificate creates a CA certificate.
@@ -24,6 +29,7 @@ type KeyPairGenerator interface {
 func NewSigningCertificate(name string, keyGen KeyPairGenerator, opts ...CertificateOption) (*TLSCertificateConfig, error) {
 	o := &CertificateOptions{
 		lifetime: DefaultCACertificateLifetimeDuration,
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -46,7 +52,7 @@ func NewSigningCertificate(name string, keyGen KeyPairGenerator, opts ...Certifi
 	if o.signer != nil {
 		// Intermediate CA signed by the provided signer.
 		authorityKeyId := o.signer.Config.Certs[0].SubjectKeyId
-		template := newSigningCertificateTemplateForDuration(subject, o.lifetime, time.Now, authorityKeyId, subjectKeyId)
+		template := newSigningCertificateTemplateForDuration(subject, o.lifetime, o.now, authorityKeyId, subjectKeyId)
 		template.SignatureAlgorithm = 0
 		template.KeyUsage = KeyUsageForPublicKey(publicKey) | x509.KeyUsageCertSign
 
@@ -62,7 +68,7 @@ func NewSigningCertificate(name string, keyGen KeyPairGenerator, opts ...Certifi
 	}
 
 	// Self-signed root CA. AuthorityKeyId and SubjectKeyId match.
-	template := newSigningCertificateTemplateForDuration(subject, o.lifetime, time.Now, subjectKeyId, subjectKeyId)
+	template := newSigningCertificateTemplateForDuration(subject, o.lifetime, o.now, subjectKeyId, subjectKeyId)
 	template.SignatureAlgorithm = 0
 	template.KeyUsage = KeyUsageForPublicKey(publicKey) | x509.KeyUsageCertSign
 
@@ -77,11 +83,86 @@ func NewSigningCertificate(name string, keyGen KeyPairGenerator, opts ...Certifi
 	}, nil
 }
 
+// CrossSignCA issues a CA certificate for target's existing key, signed by
+// previous. The result is a forward "bridge": clients that trust previous can
+// validate chains that end in target's key.
+//
+// The template is built directly from target.Certs[0]: its public key,
+// RawSubject and SubjectKeyId are copied verbatim, never re-encoded or
+// recomputed, because a mismatched subject or SKI breaks OpenSSL path
+// building (legacy roots carry SHA-1 SKIs). The signature algorithm is left
+// to be auto-detected from previous's key.
+//
+// Optional: WithLifetime (defaults to DefaultCACertificateLifetimeDuration),
+// WithNow, WithExtensions. NotAfter is clamped to previous's NotAfter after
+// options are applied. WithSigner and WithSubject are rejected. It is an
+// error when previous has expired at now, or when the clamped NotAfter is
+// not after NotBefore.
+func CrossSignCA(target *TLSCertificateConfig, previous *CA, opts ...CertificateOption) (*x509.Certificate, error) {
+	if target == nil || len(target.Certs) == 0 {
+		return nil, fmt.Errorf("cross-signing target has no certificate")
+	}
+	if previous == nil || previous.Config == nil || len(previous.Config.Certs) == 0 {
+		return nil, fmt.Errorf("cross-signing CA has no certificate")
+	}
+
+	o := &CertificateOptions{
+		lifetime: DefaultCACertificateLifetimeDuration,
+		now:      time.Now,
+	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	if o.signer != nil {
+		return nil, fmt.Errorf("WithSigner is not supported by CrossSignCA; the previous CA is the signer")
+	}
+	if o.subject != nil {
+		return nil, fmt.Errorf("WithSubject is not supported by CrossSignCA; the subject is copied from the target")
+	}
+
+	targetCert := target.Certs[0]
+	previousCert := previous.Config.Certs[0]
+	now := o.now()
+	if !now.Before(previousCert.NotAfter) {
+		return nil, fmt.Errorf("cross-signing CA %q expired at %s", previousCert.Subject.CommonName, previousCert.NotAfter.UTC().Format(time.RFC3339))
+	}
+
+	template := &x509.Certificate{
+		RawSubject:            targetCert.RawSubject,
+		SubjectKeyId:          targetCert.SubjectKeyId,
+		AuthorityKeyId:        previousCert.SubjectKeyId,
+		NotBefore:             now.Add(-1 * time.Second),
+		NotAfter:              now.Add(o.lifetime),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              KeyUsageForPublicKey(targetCert.PublicKey) | x509.KeyUsageCertSign,
+	}
+	for _, fn := range o.extensionFns {
+		if err := fn(template); err != nil {
+			return nil, fmt.Errorf("failed to apply certificate extension: %w", err)
+		}
+	}
+	if template.NotAfter.After(previousCert.NotAfter) {
+		template.NotAfter = previousCert.NotAfter
+	}
+	if !template.NotAfter.After(template.NotBefore) {
+		return nil, fmt.Errorf("cross-signed certificate would not be valid: NotAfter %s is not after NotBefore %s",
+			template.NotAfter.UTC().Format(time.RFC3339), template.NotBefore.UTC().Format(time.RFC3339))
+	}
+
+	cert, err := previous.SignCertificate(template, targetCert.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to cross-sign certificate: %w", err)
+	}
+	return cert, nil
+}
+
 // NewServerCertificate creates a server/serving certificate signed by this CA.
 // Optional: WithLifetime (defaults to DefaultCertificateLifetimeDuration), WithExtensions.
 func (ca *CA) NewServerCertificate(hostnames sets.Set[string], keyGen KeyPairGenerator, opts ...CertificateOption) (*TLSCertificateConfig, error) {
 	o := &CertificateOptions{
 		lifetime: DefaultCertificateLifetimeDuration,
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -102,7 +183,7 @@ func (ca *CA) NewServerCertificate(hostnames sets.Set[string], keyGen KeyPairGen
 		pkix.Name{CommonName: sortedHostnames[0]},
 		sortedHostnames,
 		o.lifetime,
-		time.Now,
+		o.now,
 		authorityKeyId,
 		subjectKeyId,
 	)
@@ -132,6 +213,7 @@ func (ca *CA) NewServerCertificate(hostnames sets.Set[string], keyGen KeyPairGen
 func (ca *CA) NewClientCertificate(u user.Info, keyGen KeyPairGenerator, opts ...CertificateOption) (*TLSCertificateConfig, error) {
 	o := &CertificateOptions{
 		lifetime: DefaultCertificateLifetimeDuration,
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -147,7 +229,7 @@ func (ca *CA) NewClientCertificate(u user.Info, keyGen KeyPairGenerator, opts ..
 	}
 
 	authorityKeyId := ca.Config.Certs[0].SubjectKeyId
-	template := NewClientCertificateTemplateForDuration(UserToSubject(u), o.lifetime, time.Now)
+	template := NewClientCertificateTemplateForDuration(UserToSubject(u), o.lifetime, o.now)
 	template.AuthorityKeyId = authorityKeyId
 	template.SubjectKeyId = subjectKeyId
 	// Let x509.CreateCertificate auto-detect the signature algorithm from the CA's key.
@@ -171,6 +253,7 @@ func (ca *CA) NewClientCertificate(u user.Info, keyGen KeyPairGenerator, opts ..
 func (ca *CA) NewPeerCertificate(hostnames sets.Set[string], u user.Info, keyGen KeyPairGenerator, opts ...CertificateOption) (*TLSCertificateConfig, error) {
 	o := &CertificateOptions{
 		lifetime: DefaultCertificateLifetimeDuration,
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -193,7 +276,7 @@ func (ca *CA) NewPeerCertificate(hostnames sets.Set[string], u user.Info, keyGen
 		pkix.Name{CommonName: sortedHostnames[0]},
 		sortedHostnames,
 		o.lifetime,
-		time.Now,
+		o.now,
 		authorityKeyId,
 		subjectKeyId,
 	)

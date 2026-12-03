@@ -654,10 +654,11 @@ func TestTemplateDataWithCustomPKI(t *testing.T) {
 			t.Fatal("no certificates generated")
 		}
 
-		var signerCert []byte
+		var signerCert, signerKey []byte
 		for _, cert := range td.certificates {
 			if cert.Name == "etcd-signer" {
 				signerCert = cert.Data["tls.crt"]
+				signerKey = cert.Data["tls.key"]
 				break
 			}
 		}
@@ -683,6 +684,18 @@ func TestTemplateDataWithCustomPKI(t *testing.T) {
 
 		if ecdsaKey.Curve != elliptic.P521() {
 			t.Errorf("expected P521 curve, got %v", ecdsaKey.Curve.Params().Name)
+		}
+
+		keyBlock, _ := pem.Decode(signerKey)
+		if keyBlock == nil {
+			t.Fatal("failed to decode PEM block from etcd-signer tls.key")
+		}
+		privKey, err := x509.ParseECPrivateKey(keyBlock.Bytes)
+		if err != nil {
+			t.Fatalf("failed to parse etcd-signer private key as EC: %v", err)
+		}
+		if privKey.Curve != elliptic.P521() {
+			t.Errorf("expected P521 private key curve, got %v", privKey.Curve.Params().Name)
 		}
 	}
 
