@@ -79,7 +79,7 @@ func NewMachineDeletionHooksController(
 			masterMachineInformer,
 			kubeInformersForNamespaces.InformersFor("kube-system").Core().V1().ConfigMaps().Informer(),
 		).
-		ResyncEvery(1*time.Minute). // an arbitrary number, not too high not too low
+		WithAdaptiveResync(time.Minute, 4*time.Minute). // an arbitrary number, not too high not too low
 		ToController("MachineDeletionHooksController", eventRecorder.WithComponentSuffix("cluster-machine-deletion-hooks-controller"))
 }
 

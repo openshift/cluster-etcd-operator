@@ -116,7 +116,7 @@ func NewBackupController(
 	livenessChecker.Add("BackupController", syncer)
 
 	return factory.New().
-		ResyncEvery(1*time.Minute).
+		WithAdaptiveResync(time.Minute, 4*time.Minute).
 		WithInformers(backupInformer).
 		WithFilteredEventsInformers(func(obj any) bool {
 			// Only trigger sync on backup jobs when they have a finalizer and are finished

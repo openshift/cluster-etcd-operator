@@ -44,7 +44,7 @@ func NewEtcdMembersController(
 	syncer := health.NewDefaultCheckingSyncWrapper(c.sync)
 	livenessChecker.Add("EtcdMembersController", syncer)
 
-	return factory.New().ResyncEvery(time.Minute).WithSync(syncer.Sync).WithInformers(
+	return factory.New().WithAdaptiveResync(time.Minute, 4*time.Minute).WithSync(syncer.Sync).WithInformers(
 		operatorClient.Informer(),
 		infrastructureInformer.Informer(),
 	).ToController("EtcdMembersController", eventRecorder.WithComponentSuffix("member-observer-controller"))

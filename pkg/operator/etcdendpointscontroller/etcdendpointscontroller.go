@@ -53,7 +53,7 @@ func NewEtcdEndpointsController(
 	syncer := health.NewDefaultCheckingSyncWrapper(c.sync)
 	livenessChecker.Add("EtcdEndpointsController", syncer)
 
-	return factory.New().ResyncEvery(time.Minute).WithInformers(
+	return factory.New().WithAdaptiveResync(time.Minute, 4*time.Minute).WithInformers(
 		operatorClient.Informer(),
 		kubeInformers.InformersFor(operatorclient.TargetNamespace).Core().V1().ConfigMaps().Informer(),
 		kubeInformers.InformersFor("kube-system").Core().V1().ConfigMaps().Informer(),

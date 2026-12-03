@@ -93,7 +93,7 @@ func NewClusterMemberController(
 	}
 	informers = append(informers, additionalInformers...)
 
-	return factory.New().ResyncEvery(time.Minute).
+	return factory.New().WithAdaptiveResync(time.Minute, 4*time.Minute).
 		WithBareInformers(networkInformer.Informer(), infrastructureInformer.Informer()).
 		WithInformers(informers...).
 		WithSync(syncer.Sync).
