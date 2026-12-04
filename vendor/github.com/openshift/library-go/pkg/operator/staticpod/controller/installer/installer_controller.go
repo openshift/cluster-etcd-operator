@@ -50,6 +50,10 @@ const (
 	nodeStatusOperandFailedReason         = "OperandFailed"
 	nodeStatusInstalledFailedReason       = "InstallerFailed"
 	nodeStatusOperandFailedFallbackReason = "OperandFailedFallback"
+	nodeStatusOperandMissingReason        = "OperandMissing"
+
+	installerRetryCheckInterval   = 15 * time.Second
+	installerStaticPodWaitTimeout = 5 * time.Minute
 )
 
 //go:embed manifests/installer-pod.yaml
@@ -492,6 +496,17 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 		return true, requeueAfter, nil, nil, nil
 	}
 
+	deferredRetry := false
+	deferredRequeueAfter := time.Duration(0)
+	deferRetry := func(after time.Duration) {
+		deferredRetry = true
+		if after <= 0 {
+			after = installerRetryCheckInterval
+		}
+		if deferredRequeueAfter == 0 || after < deferredRequeueAfter {
+			deferredRequeueAfter = after
+		}
+	}
 	for l := 0; l < len(operatorStatus.NodeStatuses); l++ {
 		i := (startNode + l) % len(operatorStatus.NodeStatuses)
 
@@ -519,7 +534,65 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 					earliestRetry := currNodeState.LastFailedTime.Add(delay)
 					if !c.now().After(earliestRetry) {
 						klog.V(4).Infof("Backing off node %s installer retry %d until %v", currNodeState.NodeName, currNodeState.LastFailedCount+1, earliestRetry)
+						if isOperandMissingRepairRetry(currNodeState) {
+							deferRetry(earliestRetry.Sub(c.now()))
+							continue
+						}
 						return true, earliestRetry.Sub(c.now()), nil, nil, nil
+					}
+				}
+
+				if isOperandMissingRepairRetry(currNodeState) {
+					_, installerPodGetErr := c.podsGetter.Pods(c.targetNamespace).Get(ctx, getInstallerPodName(currNodeState), metav1.GetOptions{})
+					if apierrors.IsNotFound(installerPodGetErr) {
+						eligible, nodeReady, reason, eligibilityErr := c.nodeEligibleForInstaller(currNodeState.NodeName)
+						if eligibilityErr != nil {
+							klog.Warningf("Unable to check whether node %s is eligible for an operand repair installer; will retry in %s: %v", currNodeState.NodeName, installerRetryCheckInterval, eligibilityErr)
+							deferRetry(installerRetryCheckInterval)
+							continue
+						}
+						if !eligible {
+							if !nodeReady {
+								klog.Infof("Deferring operand repair installer for node %s because %s; will recheck in %s", currNodeState.NodeName, reason, installerRetryCheckInterval)
+								deferRetry(installerRetryCheckInterval)
+								continue
+							}
+							state, revision, _, _, _, staticPodErr := c.getStaticPodState(ctx, currNodeState.NodeName)
+							if staticPodErr != nil && !apierrors.IsNotFound(staticPodErr) {
+								klog.Warningf("Unable to check whether the operand for node %s is already ready; will retry in %s: %v", currNodeState.NodeName, installerRetryCheckInterval, staticPodErr)
+								deferRetry(installerRetryCheckInterval)
+								continue
+							}
+							if staticPodErr == nil && state == staticPodStateReady && revision == strconv.Itoa(int(currNodeState.TargetRevision)) {
+								startupMonitor, err := c.startupMonitorEnabled()
+								if err != nil {
+									return true, 0, nil, nil, err
+								}
+								if startupMonitor {
+									klog.Infof("Static pod for node %s is ready at revision %d; waiting for startup-monitor to update node status", currNodeState.NodeName, currNodeState.TargetRevision)
+									deferRetry(installerRetryCheckInterval)
+									continue
+								}
+
+								newNodeState := currNodeState.DeepCopy()
+								newNodeState.CurrentRevision = currNodeState.TargetRevision
+								newNodeState.TargetRevision = 0
+								repairCompleteReason := "static pod is ready"
+								klog.Infof("%q moving to %v because %s", currNodeState.NodeName, spew.Sdump(*newNodeState), repairCompleteReason)
+								nodeCurrentRevisionChangedFn := func() {
+									c.eventRecorder.Eventf("NodeCurrentRevisionChanged", "Updated node %q from revision %d to %d because %s", currNodeState.NodeName,
+										currNodeState.CurrentRevision, newNodeState.CurrentRevision, repairCompleteReason)
+								}
+								return false, 0, newNodeState, nodeCurrentRevisionChangedFn, nil
+							}
+							klog.Infof("Deferring operand repair installer for node %s because %s; will recheck in %s", currNodeState.NodeName, reason, installerRetryCheckInterval)
+							deferRetry(installerRetryCheckInterval)
+							continue
+						}
+					} else if installerPodGetErr != nil {
+						klog.Warningf("Unable to check whether repair installer pod for node %s exists; will retry in %s: %v", currNodeState.NodeName, installerRetryCheckInterval, installerPodGetErr)
+						deferRetry(installerRetryCheckInterval)
+						continue
 					}
 				}
 
@@ -533,11 +606,25 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 				}
 			}
 
-			newCurrNodeState, _, reason, err := c.newNodeStateForInstallInProgress(ctx, currNodeState, operatorStatus.LatestAvailableRevision)
+			newCurrNodeState, _, reason, requeueAfter, err := c.newNodeStateForInstallInProgress(ctx, currNodeState, operatorStatus.LatestAvailableRevision)
 			if err != nil {
 				return true, 0, nil, nil, err
 			}
-			if newCurrNodeState.LastFailedReason == nodeStatusInstalledFailedReason && newCurrNodeState.LastFailedCount != currNodeState.LastFailedCount {
+			if requeueAfter > 0 {
+				if isOperandMissingRepairRetry(currNodeState) {
+					deferRetry(requeueAfter)
+					continue
+				}
+				return true, requeueAfter, nil, nil, nil
+			}
+			if isOperandMissingRepairRetry(currNodeState) && equality.Semantic.DeepEqual(newCurrNodeState, currNodeState) {
+				// A repair installer that has not finished yet must not prevent reconciliation
+				// of other nodes. Recheck this transition after the normal retry interval.
+				deferRetry(installerRetryCheckInterval)
+				continue
+			}
+			if (newCurrNodeState.LastFailedReason == nodeStatusInstalledFailedReason || isOperandMissingRepairRetry(newCurrNodeState)) &&
+				newCurrNodeState.LastFailedCount != currNodeState.LastFailedCount {
 				klog.Infof("Will retry %q for revision %d for the %s time because %s", currNodeState.NodeName, currNodeState.TargetRevision, nthTimeOr1st(newCurrNodeState.LastFailedCount), reason)
 			}
 			if newCurrNodeState.LastFailedReason == nodeStatusOperandFailedFallbackReason && newCurrNodeState.LastFallbackCount != currNodeState.LastFallbackCount {
@@ -558,6 +645,9 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 			}
 
 			klog.V(2).Infof("%q is in transition to %d, but has not made progress because %s", currNodeState.NodeName, currNodeState.TargetRevision, reasonWithBlame(reason))
+			if deferredRetry {
+				return true, deferredRequeueAfter, nil, nil, nil
+			}
 			return false, 0, nil, nil, nil
 		}
 
@@ -565,8 +655,48 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 
 		revisionToStart := c.getRevisionToStart(currNodeState, prevNodeState, operatorStatus)
 		if revisionToStart == 0 {
-			klog.V(4).Infof("%s, but node %s does not need update", nodeChoiceReason, currNodeState.NodeName)
-			continue
+			// the recorded state says this node is done, but the operand may be gone. If so, fall back into the
+			// regular installer retry machinery for the current revision so the manifest is re-copied to the node
+			// and kubelet can recreate the static pod. Without this, the nodeStatuses stay stale and the operator
+			// stays degraded forever with nothing attempting a repair (OCPBUGS-59837).
+			operandMissing, reason, err := c.operandMissingOnNode(ctx, currNodeState, operatorStatus.LatestAvailableRevision)
+			if err != nil {
+				klog.Warningf("Unable to determine whether the operand is missing on node %s; will retry in %s: %v", currNodeState.NodeName, installerRetryCheckInterval, err)
+				return true, installerRetryCheckInterval, nil, nil, nil
+			}
+			if !operandMissing {
+				klog.V(4).Infof("%s, but node %s does not need update", nodeChoiceReason, currNodeState.NodeName)
+				continue
+			}
+
+			eligible, _, eligibilityReason, err := c.nodeEligibleForInstaller(currNodeState.NodeName)
+			if err != nil {
+				klog.Warningf("Unable to check whether node %s is eligible for an operand repair installer; will retry in %s: %v", currNodeState.NodeName, installerRetryCheckInterval, err)
+				deferRetry(installerRetryCheckInterval)
+				continue
+			}
+			if !eligible {
+				klog.Infof("Deferring operand repair for node %s because %s; will recheck in %s", currNodeState.NodeName, eligibilityReason, installerRetryCheckInterval)
+				deferRetry(installerRetryCheckInterval)
+				continue
+			}
+
+			klog.Infof("Node %q is at revision %d but its operand is missing (%s), re-asserting the current revision", currNodeState.NodeName, currNodeState.CurrentRevision, reason)
+			c.eventRecorder.Warningf("OperandMissing", "Static pod for revision %d is missing on node %q: %s. Re-asserting the revision.", currNodeState.CurrentRevision, currNodeState.NodeName, reason)
+
+			newCurrNodeState := currNodeState.DeepCopy()
+			now := metav1.NewTime(c.now())
+			newCurrNodeState.LastFailedRevision = currNodeState.CurrentRevision
+			newCurrNodeState.LastFailedTime = &now
+			newCurrNodeState.LastFailedCount++
+			newCurrNodeState.LastFailedReason = nodeStatusOperandMissingReason
+			newCurrNodeState.LastFailedRevisionErrors = []string{fmt.Sprintf("operand for revision %d is missing on node %q: %s", currNodeState.CurrentRevision, currNodeState.NodeName, reason)}
+			// nothing is actually running on the node, so re-enter the transition state machine for the
+			// latest revision: backoff, installer-<rev>-retry-<N>-<node> naming and progress tracking all
+			// come from the existing machinery.
+			newCurrNodeState.CurrentRevision = 0
+			newCurrNodeState.TargetRevision = operatorStatus.LatestAvailableRevision
+			return false, 0, newCurrNodeState, nil, nil
 		}
 
 		klog.Infof("%s and needs new revision %d", nodeChoiceReason, revisionToStart)
@@ -590,6 +720,9 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 		break
 	}
 
+	if deferredRetry {
+		return true, deferredRequeueAfter, nil, nil, nil
+	}
 	return false, 0, nil, nil, nil
 }
 
@@ -740,8 +873,9 @@ func prepareInstallerDegradedConditionApplyConfigurationFor(err error) *applyope
 	return installerDegradedCondition
 }
 
-// newNodeStateForInstallInProgress returns the new NodeState
-func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Context, currNodeState *operatorv1.NodeStatus, latestRevisionAvailable int32) (status *operatorv1.NodeStatus, installerPodFailed bool, reason string, err error) {
+// newNodeStateForInstallInProgress returns the new NodeState and a delay when the
+// installer succeeded but the static pod has not reached the target revision yet.
+func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Context, currNodeState *operatorv1.NodeStatus, latestRevisionAvailable int32) (status *operatorv1.NodeStatus, installerPodFailed bool, reason string, requeueAfter time.Duration, err error) {
 	pendingNewRevision := latestRevisionAvailable > currNodeState.TargetRevision
 	installerPodName := getInstallerPodName(currNodeState)
 	installerPod, err := c.podsGetter.Pods(c.targetNamespace).Get(ctx, installerPodName, metav1.GetOptions{})
@@ -749,10 +883,10 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 		if !pendingNewRevision {
 			// installer pod has disappeared before we saw it's termination state. Retry like if it had never existed.
 			c.eventRecorder.Warning("InstallerPodDisappeared", err.Error())
-			return currNodeState, true, fmt.Sprintf("pod %s disappeared", installerPodName), nil
+			return currNodeState, true, fmt.Sprintf("pod %s disappeared", installerPodName), 0, nil
 		}
 	} else if err != nil {
-		return nil, false, "", err
+		return nil, false, "", 0, err
 	}
 
 	// quickly move to new revision even when an old installer has been seen, if necessary with force by
@@ -763,38 +897,46 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 		if installerPod != nil && installerPod.Status.Phase != corev1.PodSucceeded && installerPod.Status.Phase != corev1.PodFailed {
 			// delete non-terminated pod. It may be in some state where it would never terminate, e.g. ContainerCreating
 			if err := c.podsGetter.Pods(c.targetNamespace).Delete(ctx, installerPodName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				return nil, false, "", err
+				return nil, false, "", 0, err
 			}
 		}
 
 		ret := currNodeState.DeepCopy()
 		ret.TargetRevision = latestRevisionAvailable
-		return ret, false, "new revision pending", nil
+		return ret, false, "new revision pending", 0, nil
 	}
 
 	switch installerPod.Status.Phase {
 	case corev1.PodSucceeded:
+		if isOperandMissingRepairRetry(currNodeState) {
+			_, nodeReady, reason, err := c.nodeEligibleForInstaller(currNodeState.NodeName)
+			if err != nil {
+				return nil, false, "", 0, err
+			}
+			if !nodeReady {
+				return c.waitForStaticPodAfterInstallerSuccess(currNodeState, installerPod, fmt.Sprintf("node is not Ready: %s", reason))
+			}
+		}
+
 		state, currentRevision, staticPodReason, staticPodErrors, ts, err := c.getStaticPodState(ctx, currNodeState.NodeName)
 		if err != nil && apierrors.IsNotFound(err) {
-			// pod not launched yet
-			// TODO: have a timeout here and retry the installer
-			return currNodeState, false, "static pod is pending", nil
+			return c.waitForStaticPodAfterInstallerSuccess(currNodeState, installerPod, "static pod is pending")
 		}
 		if err != nil {
-			return nil, false, "", err
+			return nil, false, "", 0, err
 		}
 
 		if currentRevision != strconv.Itoa(int(currNodeState.TargetRevision)) {
 			// new updated pod to be launched
 			if len(currentRevision) == 0 {
-				return currNodeState, false, fmt.Sprintf("waiting for static pod of revision %d", currNodeState.TargetRevision), nil
+				return c.waitForStaticPodAfterInstallerSuccess(currNodeState, installerPod, fmt.Sprintf("waiting for static pod of revision %d", currNodeState.TargetRevision))
 			}
-			return currNodeState, false, fmt.Sprintf("waiting for static pod of revision %d, found %s", currNodeState.TargetRevision, currentRevision), nil
+			return c.waitForStaticPodAfterInstallerSuccess(currNodeState, installerPod, fmt.Sprintf("waiting for static pod of revision %d, found %s", currNodeState.TargetRevision, currentRevision))
 		}
 
 		startupMonitor, err := c.startupMonitorEnabled()
 		if err != nil {
-			return currNodeState, false, "", err
+			return currNodeState, false, "", 0, err
 		}
 
 		switch state {
@@ -821,7 +963,7 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 				}
 			}
 
-			return ret, false, fmt.Sprintf("operand pod failed: %v", strings.Join(staticPodErrors, "\n")), nil
+			return ret, false, fmt.Sprintf("operand pod failed: %v", strings.Join(staticPodErrors, "\n")), 0, nil
 
 		case staticPodStateReady:
 			if !startupMonitor {
@@ -832,7 +974,7 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 				ret := currNodeState.DeepCopy()
 				ret.CurrentRevision = rev
 				ret.TargetRevision = 0
-				return ret, false, staticPodReason, nil
+				return ret, false, staticPodReason, 0, nil
 			}
 
 			// in case of startup-monitor we leave marking a ready operand as current version to the startup-monitor.
@@ -842,7 +984,7 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 			// 2. startup-monitor is disabled. A new operand is rolled out without the startup-monitor pod. The operator will now mark the revision as current.
 			// 3. startup-monitor is disabled, while a new operator WITH startup-monitor is rolled out. The upper revision override will mark the revision as current.
 
-			return currNodeState, false, staticPodReason, nil
+			return currNodeState, false, staticPodReason, 0, nil
 
 		case staticPodStateFallback:
 			ret := deepCopyNodeStatusWithoutOldFailedState(currNodeState)
@@ -857,10 +999,17 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 
 			// TODO: stop retrying on certain errors
 
-			return ret, false, staticPodReason, nil
+			return ret, false, staticPodReason, 0, nil
 
 		default:
-			return currNodeState, false, "static pod is pending", nil
+			if isOperandMissingRepairRetry(currNodeState) {
+				waitingReason := staticPodReason
+				if waitingReason == "" {
+					waitingReason = "static pod is pending"
+				}
+				return c.waitForStaticPodAfterInstallerSuccess(currNodeState, installerPod, waitingReason)
+			}
+			return currNodeState, false, "static pod is pending", 0, nil
 		}
 
 	case corev1.PodFailed:
@@ -877,20 +1026,65 @@ func (c *InstallerController) newNodeStateForInstallInProgress(ctx context.Conte
 		now := metav1.NewTime(c.now())
 		ret.LastFailedTime = &now
 		ret.LastFailedCount++
-		ret.LastFailedReason = nodeStatusInstalledFailedReason
+		ret.LastFailedReason = installerFailureReasonForNodeState(currNodeState)
 		if len(errors) == 0 {
 			errors = append(errors, fmt.Sprintf("no detailed termination message, see `oc get -oyaml -n %q pods %q`", installerPod.Namespace, installerPod.Name))
 		}
 		ret.LastFailedRevisionErrors = errors
 
-		return ret, true, fmt.Sprintf("installer pod failed: %v", strings.Join(errors, "\n")), nil
+		return ret, true, fmt.Sprintf("installer pod failed: %v", strings.Join(errors, "\n")), 0, nil
 
 	default:
 		if len(installerPod.Status.Message) > 0 {
-			return currNodeState, false, fmt.Sprintf("installer is not finished: %s", installerPod.Status.Message), nil
+			return currNodeState, false, fmt.Sprintf("installer is not finished: %s", installerPod.Status.Message), 0, nil
 		}
-		return currNodeState, false, fmt.Sprintf("installer is not finished, but in %s phase", installerPod.Status.Phase), nil
+		return currNodeState, false, fmt.Sprintf("installer is not finished, but in %s phase", installerPod.Status.Phase), 0, nil
 	}
+}
+
+func (c *InstallerController) waitForStaticPodAfterInstallerSuccess(currNodeState *operatorv1.NodeStatus, installerPod *corev1.Pod, waitingReason string) (*operatorv1.NodeStatus, bool, string, time.Duration, error) {
+	finishedAt, found := installerPodCompletionTime(installerPod)
+	now := c.now()
+	if found {
+		remaining := installerStaticPodWaitTimeout - now.Sub(finishedAt)
+		if remaining > 0 {
+			if remaining > installerRetryCheckInterval {
+				remaining = installerRetryCheckInterval
+			}
+			return currNodeState, false, waitingReason, remaining, nil
+		}
+	}
+
+	failureReason := fmt.Sprintf("static pod did not reach revision %d within %s after installer pod %q succeeded: %s", currNodeState.TargetRevision, installerStaticPodWaitTimeout, installerPod.Name, waitingReason)
+	ret := deepCopyNodeStatusWithoutOldFailedState(currNodeState)
+	ret.LastFailedRevision = currNodeState.TargetRevision
+	failedAt := metav1.NewTime(now)
+	ret.LastFailedTime = &failedAt
+	ret.LastFailedCount++
+	ret.LastFailedReason = installerFailureReasonForNodeState(currNodeState)
+	ret.LastFailedRevisionErrors = []string{failureReason}
+	c.eventRecorder.Warningf("InstallerPodFailed", "%s", failureReason)
+
+	return ret, true, failureReason, 0, nil
+}
+
+func installerPodCompletionTime(pod *corev1.Pod) (time.Time, bool) {
+	for _, containerStatus := range pod.Status.ContainerStatuses {
+		if containerStatus.Name != "installer" || containerStatus.State.Terminated == nil {
+			continue
+		}
+		terminated := containerStatus.State.Terminated
+		if terminated.ExitCode == 0 && !terminated.FinishedAt.IsZero() {
+			return terminated.FinishedAt.Time, true
+		}
+	}
+	if pod.Status.StartTime != nil && !pod.Status.StartTime.IsZero() {
+		return pod.Status.StartTime.Time, true
+	}
+	if !pod.CreationTimestamp.IsZero() {
+		return pod.CreationTimestamp.Time, true
+	}
+	return time.Time{}, false
 }
 
 // getRevisionToStart returns the revision we need to start or zero if none
@@ -916,6 +1110,84 @@ func (c *InstallerController) getRevisionToStart(currNodeState, prevNodeState *o
 	}
 
 	return 0
+}
+
+// operandMissingOnNode reports whether a node that is considered stable (recorded at the latest revision)
+// has no operand running, or an operand at an older revision than recorded. Node eligibility is checked
+// separately so ineligible nodes can be requeued and checked again when they become schedulable.
+func (c *InstallerController) operandMissingOnNode(ctx context.Context, currNodeState *operatorv1.NodeStatus, latestAvailableRevision int32) (bool, string, error) {
+	// nothing to re-assert if the node is not considered at a revision yet
+	if currNodeState.CurrentRevision == 0 {
+		return false, "", nil
+	}
+	// only re-assert the latest revision; an older recorded revision is handled by the regular rollout logic
+	if currNodeState.CurrentRevision != latestAvailableRevision {
+		return false, "", nil
+	}
+
+	pod, err := c.podsGetter.Pods(c.targetNamespace).Get(ctx, mirrorPodNameForNode(c.staticPodName, currNodeState.NodeName), metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, "mirror pod not found", nil
+		}
+		return false, "", fmt.Errorf("failed to get mirror pod for node %q: %w", currNodeState.NodeName, err)
+	}
+
+	runningRevision, err := strconv.Atoi(pod.Labels[revisionLabel])
+	if err != nil {
+		// a pod without a parseable revision label is suspicious, but not proof it is missing;
+		// let the missing-static-pod controller report it instead
+		return false, "", nil
+	}
+	if int32(runningRevision) < currNodeState.CurrentRevision {
+		return true, fmt.Sprintf("mirror pod is at revision %d, expected %d", runningRevision, currNodeState.CurrentRevision), nil
+	}
+	return false, "", nil
+}
+
+func (c *InstallerController) nodeEligibleForInstaller(nodeName string) (bool, bool, string, error) {
+	node, err := c.nodeLister.Get(nodeName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, false, "node not found", nil
+		}
+		return false, false, "", err
+	}
+	hasReadyCondition := false
+	nodeReady := false
+	for _, nodeCondition := range node.Status.Conditions {
+		if nodeCondition.Type == corev1.NodeReady {
+			hasReadyCondition = true
+			nodeReady = nodeCondition.Status == corev1.ConditionTrue
+			break
+		}
+	}
+	if !hasReadyCondition {
+		return false, false, "node has no Ready condition", nil
+	}
+	if !nodeReady {
+		return false, false, "node is not Ready", nil
+	}
+	if node.Spec.Unschedulable {
+		return false, true, "node is unschedulable", nil
+	}
+	return true, true, "", nil
+}
+
+// isOperandMissingRepairRetry reports whether an in-progress installer transition
+// originated from re-asserting a missing operand. Keep this marker through installer
+// failures so retries remain subject to the Ready and schedulable checks.
+func isOperandMissingRepairRetry(nodeStatus *operatorv1.NodeStatus) bool {
+	return nodeStatus.CurrentRevision == 0 &&
+		nodeStatus.TargetRevision > 0 &&
+		nodeStatus.LastFailedReason == nodeStatusOperandMissingReason
+}
+
+func installerFailureReasonForNodeState(nodeStatus *operatorv1.NodeStatus) string {
+	if isOperandMissingRepairRetry(nodeStatus) {
+		return nodeStatusOperandMissingReason
+	}
+	return nodeStatusInstalledFailedReason
 }
 
 func getInstallerPodName(ns *operatorv1.NodeStatus) string {
