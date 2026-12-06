@@ -945,19 +945,23 @@ func getFeatureGatesFromInstallConfig(installConfig map[string]any) (sets.Set[co
 func getPKIProfileProvider(installConfig map[string]any) (pki.PKIProfileProvider, error) {
 	profile := pki.DefaultPKIProfile()
 
-	if _, found := installConfig["pki"]; !found {
-		// no PKI config specified, fall back to defaults
-		return pki.NewStaticPKIProfileProvider(&profile), nil
+	spec := configv1alpha1.PKISpec{
+		CertificateManagement: configv1alpha1.PKICertificateManagement{
+			Mode:   configv1alpha1.PKICertificateManagementModeCustom,
+			Custom: configv1alpha1.CustomPKIPolicy{PKIProfile: profile},
+		},
 	}
 
-	certConfig, err := getCertificateConfig(installConfig)
-	if err != nil {
-		return nil, err
+	if _, found := installConfig["pki"]; found {
+		certConfig, err := getCertificateConfig(installConfig)
+		if err != nil {
+			return nil, err
+		}
+
+		spec.CertificateManagement.Custom.SignerCertificates = certConfig
 	}
 
-	profile.SignerCertificates = certConfig
-
-	return pki.NewStaticPKIProfileProvider(&profile), nil
+	return pki.NewStaticConfigProvider(spec), nil
 }
 
 // getCertificateConfig extracts signer certificate key configuration from install-config.

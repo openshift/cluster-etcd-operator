@@ -1250,35 +1250,33 @@ pki:
 				t.Errorf("provider should not be nil")
 			}
 
-			// Get the profile from the provider
-			profile, err := provider.PKIProfile()
+			// Get the effective certificate policy from the provider
+			spec, err := provider.Config()
 			if err != nil {
-				t.Errorf("failed to get PKI profile from provider: %v", err)
+				t.Errorf("failed to get PKI config from provider: %v", err)
 			}
-			if profile == nil {
-				t.Errorf("profile should not be nil")
-			}
+			certificates := spec.Certificates
 
 			// Verify defaults are always set
-			if profile.Defaults.Key.Algorithm != configv1alpha1.KeyAlgorithmECDSA {
-				t.Errorf("defaults should be ECDSA, got %v", profile.Defaults.Key.Algorithm)
+			if certificates.Defaults.Key.Algorithm != configv1alpha1.KeyAlgorithmECDSA {
+				t.Errorf("defaults should be ECDSA, got %v", certificates.Defaults.Key.Algorithm)
 			}
-			if profile.Defaults.Key.ECDSA.Curve != configv1alpha1.ECDSACurveP256 {
-				t.Errorf("defaults should be P256, got %v", profile.Defaults.Key.ECDSA.Curve)
+			if certificates.Defaults.Key.ECDSA.Curve != configv1alpha1.ECDSACurveP256 {
+				t.Errorf("defaults should be P256, got %v", certificates.Defaults.Key.ECDSA.Curve)
 			}
 
-			// Verify signer certificates configuration
-			if profile.SignerCertificates.Key.Algorithm != test.expectedAlgorithm {
-				t.Errorf("unexpected algorithm: want %v, got %v", test.expectedAlgorithm, profile.SignerCertificates.Key.Algorithm)
+			// Verify signer (CA) certificates configuration
+			if certificates.CACertificates.Key.Algorithm != test.expectedAlgorithm {
+				t.Errorf("unexpected algorithm: want %v, got %v", test.expectedAlgorithm, certificates.CACertificates.Key.Algorithm)
 			}
 
 			if test.expectedAlgorithm == configv1alpha1.KeyAlgorithmRSA {
-				if profile.SignerCertificates.Key.RSA.KeySize != test.expectedRSAKeySize {
-					t.Errorf("unexpected RSA key size: want %v, got %v", test.expectedRSAKeySize, profile.SignerCertificates.Key.RSA.KeySize)
+				if certificates.CACertificates.Key.RSA.KeySize != test.expectedRSAKeySize {
+					t.Errorf("unexpected RSA key size: want %v, got %v", test.expectedRSAKeySize, certificates.CACertificates.Key.RSA.KeySize)
 				}
 			} else if test.expectedAlgorithm == configv1alpha1.KeyAlgorithmECDSA {
-				if profile.SignerCertificates.Key.ECDSA.Curve != test.expectedECDSACurve {
-					t.Errorf("unexpected ECDSA curve: want %v, got %v", test.expectedECDSACurve, profile.SignerCertificates.Key.ECDSA.Curve)
+				if certificates.CACertificates.Key.ECDSA.Curve != test.expectedECDSACurve {
+					t.Errorf("unexpected ECDSA curve: want %v, got %v", test.expectedECDSACurve, certificates.CACertificates.Key.ECDSA.Curve)
 				}
 			}
 		})

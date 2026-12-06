@@ -169,19 +169,19 @@ func NewEtcdCertSignerController(
 
 	signerCert := tlshelpers.CreateSignerCert(secretInformer, secretLister, secretClient, eventRecorder, signerValidity)
 	signerCert.CertificateName = "etcd.etcd-signer"
-	signerCert.PKIProfileProvider = pkiProfileProvider
+	signerCert.PKIConfigProvider = pkiProfileProvider
 
 	etcdClientCert := tlshelpers.CreateEtcdClientCert(secretInformer, secretLister, secretClient, eventRecorder, certValidity)
 	etcdClientCert.CertificateName = "etcd.etcd-client"
-	etcdClientCert.PKIProfileProvider = pkiProfileProvider
+	etcdClientCert.PKIConfigProvider = pkiProfileProvider
 
 	metricsSignerCert := tlshelpers.CreateMetricsSignerCert(secretInformer, secretLister, secretClient, eventRecorder, signerValidity)
 	metricsSignerCert.CertificateName = "etcd.etcd-metric-signer"
-	metricsSignerCert.PKIProfileProvider = pkiProfileProvider
+	metricsSignerCert.PKIConfigProvider = pkiProfileProvider
 
 	metricsClientCert := tlshelpers.CreateMetricsClientCert(secretInformer, secretLister, secretClient, eventRecorder, certValidity)
 	metricsClientCert.CertificateName = "etcd.etcd-metric-client"
-	metricsClientCert.PKIProfileProvider = pkiProfileProvider
+	metricsClientCert.PKIConfigProvider = pkiProfileProvider
 
 	certCfg := &certConfig{
 		signerCaBundle: signerCaBundle,
@@ -546,7 +546,7 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 			return cfgs, fmt.Errorf("error creating peer cert for node [%s]: %w", node.Name, err)
 		}
 		peerCert.CertificateName = "etcd.etcd-peer"
-		peerCert.PKIProfileProvider = c.pkiProfileProvider
+		peerCert.PKIConfigProvider = c.pkiProfileProvider
 
 		servingCert, err := tlshelpers.CreateServingCertificate(node,
 			c.secretInformer,
@@ -558,7 +558,7 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 			return cfgs, fmt.Errorf("error creating serving cert for node [%s]: %w", node.Name, err)
 		}
 		servingCert.CertificateName = "etcd.etcd-serving"
-		servingCert.PKIProfileProvider = c.pkiProfileProvider
+		servingCert.PKIConfigProvider = c.pkiProfileProvider
 
 		metricsCert, err := tlshelpers.CreateMetricsServingCertificate(node,
 			c.secretInformer,
@@ -570,7 +570,7 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 			return cfgs, fmt.Errorf("error creating metrics cert for node [%s]: %w", node.Name, err)
 		}
 		metricsCert.CertificateName = "etcd.etcd-serving-metrics"
-		metricsCert.PKIProfileProvider = c.pkiProfileProvider
+		metricsCert.PKIConfigProvider = c.pkiProfileProvider
 
 		cfgs = append(cfgs, &nodeCertConfigs{
 			node:        node.DeepCopy(),
