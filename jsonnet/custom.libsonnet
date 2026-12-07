@@ -389,10 +389,10 @@ local backupPolicyDescription(threshold, consequence) =
           {
             alert: 'etcdBackupDurationHigh',
             // Fires only while a backup is actively Running and more than 30 minutes
-            // have passed since the EtcdBackup was created (as before, this includes
-            // any time spent queued before the job started). Completed and Failed
+            // have passed since the EtcdBackup was created. Completed and Failed
             // backups do not keep this alert firing: success clears it, and failures
-            // are reported by etcdBackupFailed / etcdBackupHighFailureRate.
+            // are reported by etcdBackupFailed / etcdBackupHighFailureRate. The time
+            // since creation includes any time spent queued before the job started.
             //
             // The collector exports etcd_backup_status for Running, Completed and
             // Failed on every scrape, with value 1 only for the current lifecycle
