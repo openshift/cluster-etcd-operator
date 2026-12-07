@@ -408,9 +408,9 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	}
 
 	var additionalInformers []factory.Informer
-	var pkiProfileProvider pki.PKIProfileProvider
+	var pkiConfigProvider pki.ConfigProvider
 	if fg.Enabled(features.FeatureGateConfigurablePKI) {
-		pkiProfileProvider = pki.NewClusterPKIProfileProvider(configInformers.Config().V1alpha1().PKIs().Lister())
+		pkiConfigProvider = pki.NewClusterConfigProvider(configInformers.Config().V1alpha1().PKIs().Lister())
 		additionalInformers = []factory.Informer{
 			configInformers.Config().V1alpha1().PKIs().Informer(),
 		}
@@ -428,7 +428,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		legacyregistry.DefaultGatherer.(metrics.KubeRegistry),
 		false,
 		featureGateAccessor,
-		pkiProfileProvider,
+		pkiConfigProvider,
 		additionalInformers...,
 	)
 	if err != nil {

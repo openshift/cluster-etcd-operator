@@ -290,15 +290,15 @@ func newTemplateData(opts *renderOpts) (*TemplateData, error) {
 			base64.StdEncoding.WithPadding(base64.NoPadding).EncodeToString([]byte(templateData.BootstrapIP)), templateData.BootstrapIP)
 	}
 
-	var pkiProfileProvider pki.PKIProfileProvider
+	var pkiConfigProvider pki.ConfigProvider
 	if enabledFeatureGates.Has(features.FeatureGateConfigurablePKI) {
-		pkiProfileProvider, err = getPKIProfileProvider(installConfig)
+		pkiConfigProvider, err = getPKIConfigProvider(installConfig)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get PKI profile provider: %w", err)
+			return nil, fmt.Errorf("failed to get PKI config provider: %w", err)
 		}
 	}
 
-	certs, bundles, err := createBootstrapCertSecrets(templateData.Hostname, templateData.BootstrapIP, enabledFeatureGates, disabledFeatureGates, pkiProfileProvider)
+	certs, bundles, err := createBootstrapCertSecrets(templateData.Hostname, templateData.BootstrapIP, enabledFeatureGates, disabledFeatureGates, pkiConfigProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -940,9 +940,9 @@ func getFeatureGatesFromInstallConfig(installConfig map[string]any) (sets.Set[co
 	return enabled, disabled
 }
 
-// getPKIProfileProvider extracts PKI configuration from install-config and returns a PKI profile provider.
+// getPKIConfigProvider extracts PKI configuration from install-config and returns a PKI config provider.
 // Returns a provider with default profile if PKI is not specified in install-config.
-func getPKIProfileProvider(installConfig map[string]any) (pki.PKIProfileProvider, error) {
+func getPKIConfigProvider(installConfig map[string]any) (pki.ConfigProvider, error) {
 	profile := pki.DefaultPKIProfile()
 
 	spec := configv1alpha1.PKISpec{
@@ -965,39 +965,39 @@ func getPKIProfileProvider(installConfig map[string]any) (pki.PKIProfileProvider
 }
 
 // getCertificateConfig extracts signer certificate key configuration from install-config.
-func getCertificateConfig(installConfig map[string]any) (configv1alpha1.CertificateConfig, error) {
+func getCertificateConfig(installConfig map[string]any) (configv1alpha1.PKICertificateConfig, error) {
 	// PKI shape is validated by the installer (see installer#10396).
 	keyConfigMap, found, err := unstructured.NestedMap(installConfig, "pki", "signerCertificates", "key")
 	if err != nil || !found {
-		return configv1alpha1.CertificateConfig{}, fmt.Errorf("failed to get key config from install-config pki.signerCertificates: %w", err)
+		return configv1alpha1.PKICertificateConfig{}, fmt.Errorf("failed to get key config from install-config pki.signerCertificates: %w", err)
 	}
 
 	algorithm, found, err := unstructured.NestedString(keyConfigMap, "algorithm")
 	if err != nil || !found {
-		return configv1alpha1.CertificateConfig{}, fmt.Errorf("failed to get key algorithm from install-config pki.signerCertificates: %w", err)
+		return configv1alpha1.PKICertificateConfig{}, fmt.Errorf("failed to get key algorithm from install-config pki.signerCertificates: %w", err)
 	}
 
-	var key configv1alpha1.KeyConfig
-	key.Algorithm = configv1alpha1.KeyAlgorithm(algorithm)
+	var key configv1alpha1.PKIKeyConfig
+	key.Algorithm = configv1alpha1.PKIKeyAlgorithm(algorithm)
 
 	switch key.Algorithm {
-	case configv1alpha1.KeyAlgorithmRSA:
+	case configv1alpha1.PKIKeyAlgorithmRSA:
 		keySize, found, err := unstructured.NestedFloat64(keyConfigMap, "rsa", "keySize")
 		if err != nil || !found {
-			return configv1alpha1.CertificateConfig{}, fmt.Errorf("failed to get RSA key size from install-config pki.signerCertificates: %w", err)
+			return configv1alpha1.PKICertificateConfig{}, fmt.Errorf("failed to get RSA key size from install-config pki.signerCertificates: %w", err)
 		}
-		key.RSA = configv1alpha1.RSAKeyConfig{KeySize: int32(keySize)}
+		key.RSA = configv1alpha1.PKIRSAKeyConfig{KeySize: int32(keySize)}
 
-	case configv1alpha1.KeyAlgorithmECDSA:
+	case configv1alpha1.PKIKeyAlgorithmECDSA:
 		curve, found, err := unstructured.NestedString(keyConfigMap, "ecdsa", "curve")
 		if err != nil || !found {
-			return configv1alpha1.CertificateConfig{}, fmt.Errorf("failed to get ECDSA curve from install-config pki.signerCertificates: %w", err)
+			return configv1alpha1.PKICertificateConfig{}, fmt.Errorf("failed to get ECDSA curve from install-config pki.signerCertificates: %w", err)
 		}
-		key.ECDSA = configv1alpha1.ECDSAKeyConfig{Curve: configv1alpha1.ECDSACurve(curve)}
+		key.ECDSA = configv1alpha1.PKIECDSAKeyConfig{Curve: configv1alpha1.PKIECDSACurve(curve)}
 
 	default:
-		return configv1alpha1.CertificateConfig{}, fmt.Errorf("unsupported key algorithm %q in install-config pki.signerCertificates", algorithm)
+		return configv1alpha1.PKICertificateConfig{}, fmt.Errorf("unsupported key algorithm %q in install-config pki.signerCertificates", algorithm)
 	}
 
-	return configv1alpha1.CertificateConfig{Key: key}, nil
+	return configv1alpha1.PKICertificateConfig{Key: key}, nil
 }
