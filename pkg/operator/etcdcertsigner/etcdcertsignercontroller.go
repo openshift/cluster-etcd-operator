@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/component-base/metrics"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 
 	apiannotations "github.com/openshift/api/annotations"
 	operatorv1 "github.com/openshift/api/operator/v1"
@@ -71,6 +72,7 @@ type nodeCertConfigs struct {
 
 type EtcdCertSignerController struct {
 	eventRecorder      events.Recorder
+	clock              clock.PassiveClock
 	kubeClient         kubernetes.Interface
 	operatorClient     v1helpers.StaticPodOperatorClient
 	masterNodeLister   corev1listers.NodeLister
@@ -95,6 +97,14 @@ type EtcdCertSignerController struct {
 
 	signerValidity tlshelpers.CertValidity
 	certValidity   tlshelpers.CertValidity
+
+	// configurablePKI selects syncCertLifecycle over the legacy sync.
+	// syncCertLifecycle reads clock once per pass.
+	configurablePKI bool
+	lifecycle       certLifecycleConfig
+	// disableCrossSigning issues the signers without a bridge from their
+	// previous certificate. Only tests set it.
+	disableCrossSigning bool
 }
 
 // NewEtcdCertSignerController watches master nodes and maintains secrets for each master node, placing them in a single secret (NOT a tls secret)
@@ -110,12 +120,48 @@ func NewEtcdCertSignerController(
 	masterNodeLister corev1listers.NodeLister,
 	masterNodeSelector labels.Selector,
 	eventRecorder events.Recorder,
+	clk clock.PassiveClock,
 	metricsRegistry metrics.KubeRegistry,
 	forceSkipRollout bool,
 	featureGateAccessor featuregates.FeatureGateAccess,
 	pkiProfileProvider pki.PKIProfileProvider,
 	additionalInformers ...factory.Informer,
 ) (factory.Controller, error) {
+	_, controller, err := newEtcdCertSignerController(
+		livenessChecker,
+		kubeClient,
+		operatorClient,
+		kubeInformers,
+		masterNodeInformer,
+		masterNodeLister,
+		masterNodeSelector,
+		eventRecorder,
+		clk,
+		metricsRegistry,
+		forceSkipRollout,
+		featureGateAccessor,
+		pkiProfileProvider,
+		additionalInformers...,
+	)
+	return controller, err
+}
+
+func newEtcdCertSignerController(
+	livenessChecker *health.MultiAlivenessChecker,
+	kubeClient kubernetes.Interface,
+	operatorClient v1helpers.StaticPodOperatorClient,
+	kubeInformers v1helpers.KubeInformersForNamespaces,
+	masterNodeInformer cache.SharedIndexInformer,
+	masterNodeLister corev1listers.NodeLister,
+	masterNodeSelector labels.Selector,
+	eventRecorder events.Recorder,
+	clk clock.PassiveClock,
+	metricsRegistry metrics.KubeRegistry,
+	forceSkipRollout bool,
+	featureGateAccessor featuregates.FeatureGateAccess,
+	pkiProfileProvider pki.PKIProfileProvider,
+	additionalInformers ...factory.Informer,
+) (*EtcdCertSignerController, factory.Controller, error) {
 	eventRecorder = eventRecorder.WithComponentSuffix("etcd-cert-signer-controller")
 	cmInformer := kubeInformers.InformersFor(operatorclient.TargetNamespace).Core().V1().ConfigMaps()
 	cmGetter := kubeClient.CoreV1()
@@ -154,9 +200,16 @@ func NewEtcdCertSignerController(
 	}
 	featureGates, err := featureGateAccessor.CurrentFeatureGates()
 	if err != nil {
-		return nil, fmt.Errorf("feature gate accessor: %v", err)
+		return nil, nil, fmt.Errorf("feature gate accessor: %v", err)
 	}
-	if featureGates.Enabled(features.FeatureShortCertRotation) {
+	shortCertRotation := featureGates.Enabled(features.FeatureShortCertRotation)
+	configurablePKI := featureGates.Enabled(features.FeatureGateConfigurablePKI)
+	if configurablePKI && pkiProfileProvider == nil {
+		// Defaulting to legacy keys would hide a wiring bug and issue keys
+		// the cluster PKI configuration may not allow.
+		return nil, nil, fmt.Errorf("the ConfigurablePKI feature gate is enabled but no PKI profile provider was given")
+	}
+	if shortCertRotation {
 		certValidity = tlshelpers.CertValidity{
 			Validity:  2 * time.Hour,
 			RefreshAt: 90 * time.Minute,
@@ -201,6 +254,7 @@ func NewEtcdCertSignerController(
 
 	c := &EtcdCertSignerController{
 		eventRecorder:      eventRecorder,
+		clock:              clk,
 		kubeClient:         kubeClient,
 		operatorClient:     operatorClient,
 		masterNodeLister:   masterNodeLister,
@@ -217,6 +271,10 @@ func NewEtcdCertSignerController(
 		forceSkipRollout:      forceSkipRollout,
 		signerValidity:        signerValidity,
 		certValidity:          certValidity,
+		configurablePKI:       configurablePKI,
+	}
+	if c.configurablePKI {
+		c.lifecycle = newCertLifecycleConfig(shortCertRotation, pkiProfileProvider, operatorClient, cmInformer, cmLister)
 	}
 
 	syncer := health.NewDefaultCheckingSyncWrapper(c.sync)
@@ -238,10 +296,14 @@ func NewEtcdCertSignerController(
 		WithSync(syncer.Sync).
 		ToController("EtcdCertSignerController", c.eventRecorder)
 
-	return controller, nil
+	return c, controller, nil
 }
 
 func (c *EtcdCertSignerController) sync(ctx context.Context, syncCtx factory.SyncContext) error {
+	if c.configurablePKI {
+		return c.syncCertLifecycle(ctx, syncCtx, c.clock.Now())
+	}
+
 	bootstrapComplete, err := bootstrap.IsBootstrapComplete(c.configmapLister)
 	if err != nil {
 		return err
