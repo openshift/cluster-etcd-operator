@@ -64,7 +64,7 @@ func NewScriptControllerController(
 	syncer := health.NewDefaultCheckingSyncWrapper(c.sync)
 	livenessChecker.Add("ScriptController", syncer)
 
-	return factory.New().WithSyncContext(syncCtx).ResyncEvery(time.Minute).WithInformers(
+	return factory.New().WithSyncContext(syncCtx).WithAdaptiveResync(time.Minute, 4*time.Minute).WithInformers(
 		operatorClient.Informer(),
 	).WithSync(syncer.Sync).ToController("ScriptController", syncCtx.Recorder())
 }

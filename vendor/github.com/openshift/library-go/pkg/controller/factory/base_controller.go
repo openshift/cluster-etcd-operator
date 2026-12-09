@@ -37,6 +37,8 @@ type baseController struct {
 	syncContext            SyncContext
 	syncDegradedClient     operatorv1helpers.OperatorClient
 	resyncEvery            time.Duration
+	adaptiveResync         *adaptiveResyncConfig
+	informerEventSignal    chan struct{}
 	resyncSchedules        []cron.Schedule
 	postStartHooks         []PostStartHook
 	cacheSyncTimeout       time.Duration
@@ -148,6 +150,15 @@ func (c *baseController) Run(ctx context.Context, workers int) {
 		go func() {
 			defer workerWg.Done()
 			wait.UntilWithContext(ctx, func(ctx context.Context) { c.syncContext.Queue().Add(DefaultQueueKey) }, c.resyncEvery)
+		}()
+	}
+
+	// runAdaptiveResync is independent from queue
+	if c.adaptiveResync != nil {
+		workerWg.Add(1)
+		go func() {
+			defer workerWg.Done()
+			c.runAdaptiveResync(ctx)
 		}()
 	}
 

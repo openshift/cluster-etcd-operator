@@ -84,7 +84,7 @@ func NewTargetConfigController(
 
 	return factory.New().
 		WithSyncContext(syncCtx).
-		ResyncEvery(time.Minute).
+		WithAdaptiveResync(time.Minute, 4*time.Minute).
 		WithSync(syncer.Sync).
 		WithInformers(
 			operatorClient.Informer(),
