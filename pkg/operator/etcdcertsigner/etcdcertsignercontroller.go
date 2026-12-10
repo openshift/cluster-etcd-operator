@@ -86,9 +86,9 @@ type EtcdCertSignerController struct {
 
 	certConfig *certConfig
 
-	// pkiProfileProvider is set when the ConfigurablePKI feature gate is enabled.
+	// pkiConfigProvider is set when the ConfigurablePKI feature gate is enabled.
 	// It is used to resolve key algorithms for per-node certificates created at sync time.
-	pkiProfileProvider pki.PKIProfileProvider
+	pkiConfigProvider pki.ConfigProvider
 
 	// metrics
 	signerExpirationGauge *metrics.GaugeVec
@@ -113,7 +113,7 @@ func NewEtcdCertSignerController(
 	metricsRegistry metrics.KubeRegistry,
 	forceSkipRollout bool,
 	featureGateAccessor featuregates.FeatureGateAccess,
-	pkiProfileProvider pki.PKIProfileProvider,
+	pkiConfigProvider pki.ConfigProvider,
 	additionalInformers ...factory.Informer,
 ) (factory.Controller, error) {
 	eventRecorder = eventRecorder.WithComponentSuffix("etcd-cert-signer-controller")
@@ -168,20 +168,20 @@ func NewEtcdCertSignerController(
 	}
 
 	signerCert := tlshelpers.CreateSignerCert(secretInformer, secretLister, secretClient, eventRecorder, signerValidity)
-	signerCert.CertificateName = "etcd.etcd-signer"
-	signerCert.PKIProfileProvider = pkiProfileProvider
+	signerCert.CertificateName = "openshift.io/etcd.ca"
+	signerCert.PKIConfigProvider = pkiConfigProvider
 
 	etcdClientCert := tlshelpers.CreateEtcdClientCert(secretInformer, secretLister, secretClient, eventRecorder, certValidity)
-	etcdClientCert.CertificateName = "etcd.etcd-client"
-	etcdClientCert.PKIProfileProvider = pkiProfileProvider
+	etcdClientCert.CertificateName = "openshift.io/etcd.client"
+	etcdClientCert.PKIConfigProvider = pkiConfigProvider
 
 	metricsSignerCert := tlshelpers.CreateMetricsSignerCert(secretInformer, secretLister, secretClient, eventRecorder, signerValidity)
-	metricsSignerCert.CertificateName = "etcd.etcd-metric-signer"
-	metricsSignerCert.PKIProfileProvider = pkiProfileProvider
+	metricsSignerCert.CertificateName = "openshift.io/etcd.metrics-ca"
+	metricsSignerCert.PKIConfigProvider = pkiConfigProvider
 
 	metricsClientCert := tlshelpers.CreateMetricsClientCert(secretInformer, secretLister, secretClient, eventRecorder, certValidity)
-	metricsClientCert.CertificateName = "etcd.etcd-metric-client"
-	metricsClientCert.PKIProfileProvider = pkiProfileProvider
+	metricsClientCert.CertificateName = "openshift.io/etcd.metrics-client"
+	metricsClientCert.PKIConfigProvider = pkiConfigProvider
 
 	certCfg := &certConfig{
 		signerCaBundle: signerCaBundle,
@@ -212,7 +212,7 @@ func NewEtcdCertSignerController(
 		// this one can go through the informers, it's only used for bootstrap checks
 		configmapLister:       kubeInformers.InformersFor(operatorclient.KubeSystemNamespace).Core().V1().ConfigMaps().Lister(),
 		certConfig:            certCfg,
-		pkiProfileProvider:    pkiProfileProvider,
+		pkiConfigProvider:     pkiConfigProvider,
 		signerExpirationGauge: signerExpirationGauge,
 		forceSkipRollout:      forceSkipRollout,
 		signerValidity:        signerValidity,
@@ -545,8 +545,8 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 		if err != nil {
 			return cfgs, fmt.Errorf("error creating peer cert for node [%s]: %w", node.Name, err)
 		}
-		peerCert.CertificateName = "etcd.etcd-peer"
-		peerCert.PKIProfileProvider = c.pkiProfileProvider
+		peerCert.CertificateName = "openshift.io/etcd.peer"
+		peerCert.PKIConfigProvider = c.pkiConfigProvider
 
 		servingCert, err := tlshelpers.CreateServingCertificate(node,
 			c.secretInformer,
@@ -557,8 +557,8 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 		if err != nil {
 			return cfgs, fmt.Errorf("error creating serving cert for node [%s]: %w", node.Name, err)
 		}
-		servingCert.CertificateName = "etcd.etcd-serving"
-		servingCert.PKIProfileProvider = c.pkiProfileProvider
+		servingCert.CertificateName = "openshift.io/etcd.server"
+		servingCert.PKIConfigProvider = c.pkiConfigProvider
 
 		metricsCert, err := tlshelpers.CreateMetricsServingCertificate(node,
 			c.secretInformer,
@@ -569,8 +569,8 @@ func (c *EtcdCertSignerController) createNodeCertConfigs() ([]*nodeCertConfigs, 
 		if err != nil {
 			return cfgs, fmt.Errorf("error creating metrics cert for node [%s]: %w", node.Name, err)
 		}
-		metricsCert.CertificateName = "etcd.etcd-serving-metrics"
-		metricsCert.PKIProfileProvider = c.pkiProfileProvider
+		metricsCert.CertificateName = "openshift.io/etcd.metrics-server"
+		metricsCert.PKIConfigProvider = c.pkiConfigProvider
 
 		cfgs = append(cfgs, &nodeCertConfigs{
 			node:        node.DeepCopy(),
