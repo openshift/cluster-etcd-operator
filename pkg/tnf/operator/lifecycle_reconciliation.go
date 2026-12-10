@@ -188,7 +188,8 @@ func (c *pacemakerLifecycleManager) reconcileGeneration(ctx context.Context, syn
 		// Completion belongs to the membership generation, not its executor
 		// set or the continued existence of the successful Job. Fresh membership
 		// drift after success needs a new repair claim/generation.
-		if !changed && record.Annotations[generation.CompletedAt] != "" && record.Annotations[generation.CompletedRecordUID] == string(record.UID) {
+		completionRecorded := record.Annotations[generation.CompletedAt] != "" && record.Annotations[generation.CompletedRecordUID] == string(record.UID)
+		if !changed && completionRecorded {
 			completed, err := time.Parse(time.RFC3339, record.Annotations[generation.CompletedAt])
 			if err != nil {
 				return err
@@ -218,7 +219,7 @@ func (c *pacemakerLifecycleManager) reconcileGeneration(ctx context.Context, syn
 			}
 		}
 
-		reset := !changed && state.Config != "" && state.Config != config
+		reset := !changed && !completionRecorded && state.Config != "" && state.Config != config
 		if reset {
 			state.FirstAttempt = state.LastAttempt + 1
 			latest = nil

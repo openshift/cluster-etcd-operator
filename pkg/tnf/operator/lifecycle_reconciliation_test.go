@@ -27,6 +27,7 @@ import (
 	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/generation"
 	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/jobs"
 	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/pacemaker"
+	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/tools"
 )
 
 func generationManager(t *testing.T) (*pacemakerLifecycleManager, factory.SyncContext) {
@@ -107,6 +108,86 @@ func TestGenerationPersistsAcrossRestartAndReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.UID("replacement"), s.Nodes[1].UID)
 	require.Equal(t, types.UID("uid-1"), s.Previous[1].UID)
+}
+
+func TestGenerationCompletionPrecedesExecutorChangeRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name                                      string
+		recorded, terminatingPod, jobGone, repair bool
+	}{
+		{name: "successful Job before completion is recorded"},
+		{name: "recorded completion with a terminating Pod", recorded: true, terminatingPod: true},
+		{name: "recorded completion after Job cleanup", recorded: true, terminatingPod: true, jobGone: true},
+		{name: "recorded completion during deferred repair", recorded: true, jobGone: true, repair: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			c, syncCtx := generationManager(t)
+			require.NoError(t, c.reconcileGeneration(ctx, syncCtx))
+			require.NoError(t, c.reconcileGeneration(ctx, syncCtx))
+			jobClient := c.kubeClient.BatchV1().Jobs(generation.Namespace)
+			job, err := jobClient.Get(ctx, generation.JobName(1, 1), metav1.GetOptions{})
+			require.NoError(t, err)
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			job.Status.CompletionTime = &metav1.Time{Time: time.Now()}
+			_, err = jobClient.UpdateStatus(ctx, job, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			if tc.recorded {
+				require.NoError(t, c.reconcileGeneration(ctx, syncCtx))
+			}
+			if tc.jobGone {
+				require.NoError(t, jobClient.Delete(ctx, job.Name, metav1.DeleteOptions{}))
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "older-attempt", Namespace: generation.Namespace, DeletionTimestamp: &metav1.Time{Time: time.Now()}, Labels: map[string]string{"app.kubernetes.io/name": tools.JobTypeUpdateSetup.GetNameLabelValue()}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			if tc.terminatingPod {
+				_, err = c.kubeClient.CoreV1().Pods(generation.Namespace).Create(ctx, pod, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			node, err := c.kubeClient.CoreV1().Nodes().Get(ctx, "master-1", metav1.GetOptions{})
+			require.NoError(t, err)
+			node.Status.Conditions[0].Status = corev1.ConditionFalse
+			_, err = c.kubeClient.CoreV1().Nodes().UpdateStatus(ctx, node, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, c.controlPlaneNodeInformer.GetIndexer().Update(node))
+			if tc.repair {
+				obj, _, err := c.pacemakerInformer.GetIndexer().GetByKey(pacemaker.PacemakerClusterResourceName)
+				require.NoError(t, err)
+				cr := obj.(*pacmkrv1.PacemakerCluster).DeepCopy()
+				members := (*cr.Status.Nodes)[:1]
+				cr.Status.Nodes = &members
+				cr.Status.LastUpdated = metav1.NewTime(job.Status.CompletionTime.Add(-time.Second))
+				require.NoError(t, c.pacemakerInformer.GetIndexer().Update(cr))
+			}
+			for range 2 {
+				require.NoError(t, c.reconcileGeneration(ctx, syncCtx))
+			}
+			records, err := generation.Records(ctx, c.kubeClient)
+			require.NoError(t, err)
+			require.Len(t, records, 1)
+			state, err := readExecution(&records[0])
+			require.NoError(t, err)
+			require.Equal(t, 1, state.FirstAttempt, "executor changes must not discard a successful attempt")
+			require.Equal(t, 1, state.LastAttempt, "executor changes must not schedule another attempt after success")
+			if tc.terminatingPod {
+				require.NoError(t, c.kubeClient.CoreV1().Pods(generation.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}))
+				require.NoError(t, c.reconcileGeneration(ctx, syncCtx))
+				records, err = generation.Records(ctx, c.kubeClient)
+				require.NoError(t, err)
+				require.Len(t, records, 1)
+			}
+			require.Equal(t, job.Name, records[0].Annotations[generation.CompletedJob])
+			require.Equal(t, string(records[0].UID), records[0].Annotations[generation.CompletedRecordUID])
+			require.Equal(t, job.Status.CompletionTime.UTC().Format(time.RFC3339), records[0].Annotations[generation.CompletedAt])
+			list, err := jobClient.List(ctx, metav1.ListOptions{})
+			require.NoError(t, err)
+			if tc.jobGone {
+				require.Empty(t, list.Items)
+			} else {
+				require.Len(t, list.Items, 1)
+				require.Equal(t, job.Name, list.Items[0].Name)
+			}
+		})
+	}
 }
 
 func TestGenerationMCOAllowsWorkWithoutRemoval(t *testing.T) {
