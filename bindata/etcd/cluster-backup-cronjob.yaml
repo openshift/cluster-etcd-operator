@@ -37,7 +37,12 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.labels['batch.kubernetes.io/job-name']
-          serviceAccountName: etcd-backup-sa
+              resources:
+                requests:
+                  memory: 80Mi
+                  cpu: 10m
+          priorityClassName: system-cluster-critical
+          serviceAccountName: etcd-backup-policy-sa
           nodeSelector:
             node-role.kubernetes.io/control-plane: ""
           tolerations:

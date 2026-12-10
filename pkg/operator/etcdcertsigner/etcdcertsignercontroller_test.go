@@ -620,7 +620,7 @@ func setupController(t *testing.T, objects []runtime.Object, forceSkipRollout bo
 		registry,
 		forceSkipRollout,
 		featureGateAccessor,
-		nil, // pkiProfileProvider
+		nil, // pkiConfigProvider
 	)
 	require.NoError(t, err)
 

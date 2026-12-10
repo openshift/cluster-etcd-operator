@@ -59,6 +59,7 @@ import (
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/clustermembercontroller"
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/clustermemberremovalcontroller"
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/configobservation/configobservercontroller"
+	"github.com/openshift/cluster-etcd-operator/pkg/operator/defaultbackuppolicyinitializer"
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/defragcontroller"
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/etcdcertcleaner"
 	"github.com/openshift/cluster-etcd-operator/pkg/operator/etcdcertsigner"
@@ -246,15 +247,25 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			"etcd/minimal-sm.yaml",
 			"etcd/prometheus-role.yaml",
 			"etcd/prometheus-rolebinding.yaml",
-			"etcd/backups-sa.yaml",
-			"etcd/backups-cr.yaml",
-			"etcd/backups-crb.yaml",
+			"etcd/backup-sa.yaml",
+			"etcd/backup-policy-sa.yaml",
+			"etcd/backup-policy-cr.yaml",
+			"etcd/backup-policy-crb.yaml",
 			"etcd/networkpolicy-allow.yaml",
 			"etcd/networkpolicy-default-deny.yaml",
 		},
 		(&resourceapply.ClientHolder{}).WithKubernetes(kubeClient).WithDynamicClient(dynamicClient),
 		operatorClient,
 		controllerContext.EventRecorder,
+	).WithConditionalResources(
+		// Deprecated resources. Always delete.
+		bindata.Asset,
+		[]string{
+			"etcd/deprecated/backups-cr.yaml",
+			"etcd/deprecated/backups-crb.yaml",
+		},
+		func() bool { return false },
+		func() bool { return true },
 	).WithIgnoreNotFoundOnCreate().AddKubeInformers(kubeInformersForNamespaces)
 
 	envVarController := etcdenvvar.NewEnvVarController(
@@ -397,9 +408,9 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 	}
 
 	var additionalInformers []factory.Informer
-	var pkiProfileProvider pki.PKIProfileProvider
+	var pkiConfigProvider pki.ConfigProvider
 	if fg.Enabled(features.FeatureGateConfigurablePKI) {
-		pkiProfileProvider = pki.NewClusterPKIProfileProvider(configInformers.Config().V1alpha1().PKIs().Lister())
+		pkiConfigProvider = pki.NewClusterConfigProvider(configInformers.Config().V1alpha1().PKIs().Lister())
 		additionalInformers = []factory.Informer{
 			configInformers.Config().V1alpha1().PKIs().Informer(),
 		}
@@ -417,7 +428,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		legacyregistry.DefaultGatherer.(metrics.KubeRegistry),
 		false,
 		featureGateAccessor,
-		pkiProfileProvider,
+		pkiConfigProvider,
 		additionalInformers...,
 	)
 	if err != nil {
@@ -509,7 +520,22 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		podsLister := podsInformer.Lister().Pods(operatorclient.TargetNamespace)
 		pvcsLister := pvcsInformer.Lister().PersistentVolumeClaims(operatorclient.TargetNamespace)
 
+		initCtx, stopInit := context.WithCancel(ctx)
+		defer stopInit()
+
 		klog.Infof("found automated backup feature to be enabled, starting controllers...")
+
+		defaultBackupPolicyInitializerController := defaultbackuppolicyinitializer.NewDefaultBackupPolicyInitController(
+			operatorClient,
+			operatorConfigClientv1Alpha1.EtcdBackupPolicies(),
+			etcdBackupPoliciesInformer.Informer(),
+			controllerContext.EventRecorder,
+			stopInit,
+		)
+
+		metricsRegistry := legacyregistry.DefaultGatherer.(metrics.KubeRegistry)
+		_ = backupcontroller.NewBackupMetrics(metricsRegistry, backupsLister)
+
 		backupController, err := backupcontroller.NewBackupController(
 			AlivenessChecker,
 			backupsLister,
@@ -530,7 +556,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			return fmt.Errorf("could not start backupController, aborting controller start: %w", err)
 		}
 
-		backupPolicyController := backuppolicycontroller.NewBackupPolicyController(
+		_, backupPolicyController := backuppolicycontroller.NewBackupPolicyController(
 			AlivenessChecker,
 			backupPoliciesLister,
 			cronJobsLister,
@@ -541,6 +567,11 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 			featureGateAccessor,
 			etcdBackupPoliciesInformer.Informer(),
 			cronJobsInformer.Informer())
+
+		_ = backuppolicycontroller.NewBackupPolicyMetrics(
+			metricsRegistry,
+			backupPoliciesLister,
+		)
 
 		backupPolicyRetentionController, err := backuppolicycontroller.NewBackupPolicyRetentionController(
 			AlivenessChecker,
@@ -575,6 +606,7 @@ func RunOperator(ctx context.Context, controllerContext *controllercmd.Controlle
 		go etcdBackupInformer.Informer().Run(ctx.Done())
 		go etcdBackupPoliciesInformer.Informer().Run(ctx.Done())
 
+		go defaultBackupPolicyInitializerController.Run(initCtx, 1)
 		go backupController.Run(ctx, 1)
 		go backupPolicyController.Run(ctx, 1)
 		go backupPolicyRetentionController.Run(ctx, 1)

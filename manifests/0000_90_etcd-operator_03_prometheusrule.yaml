@@ -32,7 +32,7 @@ spec:
         severity: warning
     - alert: etcdHighNumberOfFailedProposals
       annotations:
-        description: 'etcd cluster "{{ $labels.job }}": {{ $value }} proposal failures within the last 30 minutes on etcd instance {{ $labels.instance }}.'
+        description: 'etcd cluster "{{ $labels.job }}": {{ $value }} proposal failures within the last 15 minutes on etcd instance {{ $labels.instance }}.'
         summary: etcd cluster has high number of proposal failures.
       expr: |
         rate(etcd_server_proposals_failed_total{job=~".*etcd.*"}[15m]) > 5
@@ -176,7 +176,7 @@ spec:
         runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-etcd-operator/etcdInsufficientMembers.md
         summary: etcd is reporting that a majority of instances are unavailable.
       expr: sum(up{job="etcd"} == bool 1 and etcd_server_has_leader{job="etcd"} == bool 1) without (instance,pod) < ((count(up{job="etcd"}) without (instance,pod) + 1) / 2)
-      for: 3m
+      for: 10m
       labels:
         severity: critical
     - alert: etcdMembersDown
@@ -213,6 +213,165 @@ spec:
       for: 1h
       labels:
         severity: critical
+    - alert: etcdBackupFailed
+      annotations:
+        description: etcd backup "{{ $labels.etcd_backup }}" has failed. Check the EtcdBackup resource status for details.
+        summary: etcd backup has failed.
+      expr: etcd_backup_status{status="Failed"} == 1
+      for: 5m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: warning
+    - alert: etcdBackupHighFailureRate
+      annotations:
+        description: More than 50% of etcd backups finished in the last 24 hours have failed. This indicates a persistent issue with backup configuration or storage that requires investigation.
+        runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-etcd-operator/etcdBackupHighFailureRate.md
+        summary: etcd backup failure rate is high.
+      expr: |
+        (
+          count(
+            (etcd_backup_status{status="Failed"} == 1)
+            and on(etcd_backup, uid)
+            ((time() - etcd_backup_completion_timestamp_seconds) < 86400)
+          )
+          /
+          count(
+            (
+              (etcd_backup_status{status="Failed"} == 1)
+              or
+              (etcd_backup_status{status="Completed"} == 1)
+            )
+            and on(etcd_backup, uid)
+            ((time() - etcd_backup_completion_timestamp_seconds) < 86400)
+          )
+        ) > 0.5
+      for: 30m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: warning
+    - alert: etcdBackupHighFailureRate
+      annotations:
+        description: More than 75% of etcd backups finished in the last 24 hours have failed. This is a critical issue that may prevent disaster recovery and requires immediate investigation.
+        runbook_url: https://github.com/openshift/runbooks/blob/master/alerts/cluster-etcd-operator/etcdBackupHighFailureRate.md
+        summary: etcd backup failure rate is critically high.
+      expr: |
+        (
+          count(
+            (etcd_backup_status{status="Failed"} == 1)
+            and on(etcd_backup, uid)
+            ((time() - etcd_backup_completion_timestamp_seconds) < 86400)
+          )
+          /
+          count(
+            (
+              (etcd_backup_status{status="Failed"} == 1)
+              or
+              (etcd_backup_status{status="Completed"} == 1)
+            )
+            and on(etcd_backup, uid)
+            ((time() - etcd_backup_completion_timestamp_seconds) < 86400)
+          )
+        ) >= 0.75
+      for: 30m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: critical
+    - alert: etcdBackupPolicyNoRecentSuccess
+      annotations:
+        description: No existing EtcdBackup of backup policy "{{ $labels.etcd_backup_policy }}" completed successfully in the last {{ $value | humanizeDuration }}, which is longer than one estimated schedule interval. The time is measured from the latest successful EtcdBackup of the policy that still exists, or from the policy creation if none exists. A warning also fires when this time exceeds two estimated schedule intervals.
+        summary: Backup policy has no successful backup within one schedule interval.
+      expr: |
+        (
+          (
+            (time() - max by (etcd_backup_policy, uid) (etcd_backup_policy_creation_timestamp_seconds))
+            unless on(etcd_backup_policy)
+            (
+              etcd_backup_info
+              and on(etcd_backup, uid)
+              (etcd_backup_status{status="Completed"} == 1)
+            )
+          )
+          or
+          (
+            (
+              time()
+              -
+              max by (etcd_backup_policy) (
+                (
+                  etcd_backup_info
+                  * on(etcd_backup, uid) group_left()
+                  max by (etcd_backup, uid) (etcd_backup_completion_timestamp_seconds)
+                )
+                and on(etcd_backup, uid)
+                (etcd_backup_status{status="Completed"} == 1)
+              )
+            )
+            + on(etcd_backup_policy) group_right()
+            (0 * max by (etcd_backup_policy, uid) (etcd_backup_policy_creation_timestamp_seconds))
+          )
+        )
+        > on(etcd_backup_policy, uid)
+        max by (etcd_backup_policy, uid) (etcd_backup_policy_schedule_interval_seconds)
+      for: 5m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: info
+    - alert: etcdBackupPolicyNoRecentSuccess
+      annotations:
+        description: No existing EtcdBackup of backup policy "{{ $labels.etcd_backup_policy }}" completed successfully in the last {{ $value | humanizeDuration }}, which is longer than two estimated schedule intervals. The time is measured from the latest successful EtcdBackup of the policy that still exists, or from the policy creation if none exists. This may prevent disaster recovery.
+        summary: Backup policy has no successful backup within two schedule intervals.
+      expr: |
+        (
+          (
+            (time() - max by (etcd_backup_policy, uid) (etcd_backup_policy_creation_timestamp_seconds))
+            unless on(etcd_backup_policy)
+            (
+              etcd_backup_info
+              and on(etcd_backup, uid)
+              (etcd_backup_status{status="Completed"} == 1)
+            )
+          )
+          or
+          (
+            (
+              time()
+              -
+              max by (etcd_backup_policy) (
+                (
+                  etcd_backup_info
+                  * on(etcd_backup, uid) group_left()
+                  max by (etcd_backup, uid) (etcd_backup_completion_timestamp_seconds)
+                )
+                and on(etcd_backup, uid)
+                (etcd_backup_status{status="Completed"} == 1)
+              )
+            )
+            + on(etcd_backup_policy) group_right()
+            (0 * max by (etcd_backup_policy, uid) (etcd_backup_policy_creation_timestamp_seconds))
+          )
+        )
+        > on(etcd_backup_policy, uid)
+        (2 * max by (etcd_backup_policy, uid) (etcd_backup_policy_schedule_interval_seconds))
+      for: 5m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: warning
+    - alert: etcdBackupDurationHigh
+      annotations:
+        description: etcd backup "{{ $labels.etcd_backup }}" is still running {{ $value | humanizeDuration }} after it was created, longer than expected (30 minutes). This time is measured from the creation of the EtcdBackup object and includes any time the backup spent queued before it started running. This may indicate storage performance issues or an issue with the backup process.
+        summary: etcd backup duration is high.
+      expr: |
+        (time() - max by (etcd_backup, uid) (etcd_backup_creation_timestamp_seconds) > 1800)
+        and on(etcd_backup, uid)
+        (
+          max by (etcd_backup, uid) (etcd_backup_status{status="Running"} == 1)
+          unless on(etcd_backup, uid)
+          (etcd_backup_status{status=~"Completed|Failed"} == 1)
+        )
+      for: 5m
+      labels:
+        namespace: openshift-etcd-operator
+        severity: warning
   - name: tnf-pacemaker.rules
     rules:
     - alert: TNFNodeCountMismatch
