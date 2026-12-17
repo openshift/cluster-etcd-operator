@@ -225,7 +225,7 @@ echo "Pre-flight validation passed: new credentials are valid"
 
 echo "Updating stonith device ${DEVICE_ID}"
 # matches getStonithCommand() format from fencing.go
-# pcs 0.12 deprecated --wait; create/update then verify with status query.
+# pcs 0.12 deprecated --wait; update then settle with status wait and verify with status query.
 if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     username="${USERNAME}" \
     password="${PASSWORD}" \
@@ -237,19 +237,20 @@ if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     exit 1
 fi
 
-# Poll the specific stonith resource so unrelated pending actions do not block us.
-deadline=$((SECONDS + 120))
-while true; do
-    if QUERY_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state started 2>/dev/null) \
-        && [[ "${QUERY_OUT}" == *[Tt]rue* ]]; then
-        break
-    fi
-    if (( SECONDS >= deadline )); then
-        echo "Timed out waiting for stonith device ${DEVICE_ID} to reach started state"
-        exit 1
-    fi
-    sleep 2
-done
+# Wait for Pacemaker to settle the update before verifying the resource state.
+if ! WAIT_OUT=$(/usr/sbin/pcs status wait 120 2>&1); then
+    echo "Failed waiting for stonith device ${DEVICE_ID} update to settle: ${WAIT_OUT}"
+    exit 1
+fi
+
+if ! QUERY_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state started); then
+    echo "Stonith device ${DEVICE_ID} is not in started state after update: ${QUERY_OUT}"
+    exit 1
+fi
+if [[ ! "${QUERY_OUT}" =~ ^[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$ ]]; then
+    echo "Stonith device ${DEVICE_ID} did not report started state: ${QUERY_OUT}"
+    exit 1
+fi
 echo "Stonith device ${DEVICE_ID} updated successfully"
 
 echo "Updating secret ${SECRET_NAME} in namespace ${NAMESPACE}"
