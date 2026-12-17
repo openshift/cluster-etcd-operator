@@ -96,8 +96,7 @@ func HandleDualReplicaClusters(
 		return false, err
 	}
 	// Start pacemaker controllers (lifecycle manager, status collector)
-	// PacemakerLifecycleManager registers UpdateFunc handler for node Ready transitions
-	// to trigger update-setup job restart during initial bootstrap.
+	// Node and Pacemaker informer events enqueue lifecycle reconciliation.
 	runPacemakerControllers(ctx, controllerContext, operatorClient, kubeClient, kubeInformersForNamespaces, etcdInformer, controlPlaneNodeInformer, dynamicClient, alertAgentStatusEnabled)
 
 	return true, nil
@@ -214,8 +213,7 @@ func runPacemakerControllers(ctx context.Context, controllerContext *controllerc
 		var pacemakerInformer cache.SharedIndexInformer
 		err = wait.PollUntilContextCancel(ctx, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 			var createErr error
-			lifecycleController, _, pacemakerInformer, createErr = newPacemakerLifecycleManager(
-				ctx,
+			lifecycleController, pacemakerInformer, createErr = newPacemakerLifecycleManager(
 				operatorClient,
 				kubeClient,
 				controllerContext.EventRecorder,
@@ -242,11 +240,14 @@ func runPacemakerControllers(ctx context.Context, controllerContext *controllerc
 
 		// Start the PacemakerCluster informer (controller waits for sync before processing events).
 		go pacemakerInformer.Run(ctx.Done())
+		// The lifecycle constructor may register additional namespace informers
+		// after the main operator has started the shared factory.
+		kubeInformersForNamespaces.Start(ctx.Done())
 
 		// Start the lifecycle manager controller.
 		// PacemakerLifecycleManager.sync() handles both bootstrap and post-transition:
 		// - Bootstrap: StartJobControllers() drives external etcd transition
-		// - Post-transition: MonitorHealth(), ReconcilePacemakerConfig(), CleanupOrphanedJobs()
+		// - Post-transition: start runtime controllers and reconcile recorded generations
 		go lifecycleController.Run(ctx, 1)
 		go func() {
 			_ = wait.PollUntilContextCancel(ctx, 30*time.Second, true, func(ctx context.Context) (bool, error) {

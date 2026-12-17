@@ -360,6 +360,7 @@ func TestHandleDualReplicaClustersRegistersJobInformerBeforeFactoryStart(t *test
 				jobInformer,
 				nil,
 				nil,
+				nil,
 				func(_ *operatorv1.OperatorSpec, _ *batchv1.Job) (bool, error) {
 					syncedOnce.Do(func() { close(synced) })
 					return false, nil
