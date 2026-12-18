@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/exec"
@@ -33,8 +34,12 @@ func WaitForClusterIdle(ctx context.Context, timeout string) error {
 // IsResourceStarted reports whether pcs considers the resource started.
 // pcs status query prints "True"/"False" and exits non-zero when the predicate is false.
 func IsResourceStarted(ctx context.Context, resourceID string) (bool, error) {
+	return isResourceStarted(ctx, resourceID, exec.Execute)
+}
+
+func isResourceStarted(ctx context.Context, resourceID string, execute func(context.Context, string) (string, string, error)) (bool, error) {
 	cmd := fmt.Sprintf("/usr/sbin/pcs status query resource %s is-state started", resourceID)
-	stdOut, stdErr, err := exec.Execute(ctx, cmd)
+	stdOut, stdErr, err := execute(ctx, cmd)
 	out := strings.TrimSpace(stdOut)
 	if err != nil {
 		// Predicate false typically returns a non-zero exit with "False" on stdout.
@@ -50,31 +55,33 @@ func IsResourceStarted(ctx context.Context, resourceID string) (bool, error) {
 // Unlike pcs status wait, this does not require the whole cluster to be idle, so
 // unrelated pending actions (e.g. etcd start/stop) do not block stonith verification.
 func WaitForResourceStarted(ctx context.Context, resourceID string, timeout time.Duration) error {
+	return waitForResourceStarted(ctx, resourceID, resourcePollInterval, timeout, exec.Execute)
+}
+
+func waitForResourceStarted(ctx context.Context, resourceID string, pollInterval, timeout time.Duration, execute func(context.Context, string) (string, string, error)) error {
 	klog.Infof("Waiting up to %s for resource %s to be started", timeout, resourceID)
-	deadline := time.Now().Add(timeout)
 	var lastErr error
-	for {
-		started, err := IsResourceStarted(ctx, resourceID)
+	err := wait.PollUntilContextTimeout(ctx, pollInterval, timeout, true, func(pollCtx context.Context) (bool, error) {
+		started, err := isResourceStarted(pollCtx, resourceID, execute)
 		if err != nil {
 			lastErr = err
-		} else if started {
+			return false, nil
+		}
+		if started {
 			klog.Infof("Resource %s is started", resourceID)
-			return nil
-		} else {
-			lastErr = fmt.Errorf("resource %s is not started yet", resourceID)
+			return true, nil
 		}
-
-		if time.Now().After(deadline) {
-			if lastErr != nil {
-				return fmt.Errorf("timed out waiting for resource %s to start: %w", resourceID, lastErr)
-			}
-			return fmt.Errorf("timed out waiting for resource %s to start", resourceID)
-		}
-
-		select {
-		case <-ctx.Done():
+		lastErr = fmt.Errorf("resource %s is not started yet", resourceID)
+		return false, nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case <-time.After(resourcePollInterval):
 		}
+		if lastErr != nil {
+			return fmt.Errorf("timed out waiting for resource %s to start: %w", resourceID, lastErr)
+		}
+		return fmt.Errorf("timed out waiting for resource %s to start: %w", resourceID, err)
 	}
+	return nil
 }
