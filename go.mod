@@ -2,6 +2,10 @@ module github.com/openshift/cluster-etcd-operator
 
 go 1.26.0
 
+replace github.com/openshift/api => github.com/bhperry/openshift-api v0.0.0-20261218160334-5723f3e4b3ae
+
+replace github.com/openshift/client-go => github.com/bhperry/openshift-client-go v0.0.0-20261218161133-fa6d608cb6be
+
 require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/fsnotify/fsnotify v1.9.0
@@ -11,7 +15,7 @@ require (
 	github.com/onsi/ginkgo/v2 v2.27.2
 	github.com/onsi/gomega v1.38.2
 	github.com/openshift-eng/openshift-tests-extension v0.0.0-20250804142706-7b3ab438a292
-	github.com/openshift/api v0.0.0-20261109181719-0a8bc04b7618
+	github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e
 	github.com/openshift/build-machinery-go v0.0.0-20260625204636-d138cd032dd0
 	github.com/openshift/client-go v0.0.0-20261109191322-505de3dc15d7
 	github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4
