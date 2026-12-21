@@ -62,14 +62,20 @@ func waitForResourceStarted(ctx context.Context, resourceID string, pollInterval
 	klog.Infof("Waiting up to %s for resource %s to be started", timeout, resourceID)
 	var lastErr error
 	err := wait.PollUntilContextTimeout(ctx, pollInterval, timeout, true, func(pollCtx context.Context) (bool, error) {
+		if err := pollCtx.Err(); err != nil {
+			return false, err
+		}
 		started, err := isResourceStarted(pollCtx, resourceID, execute)
+		if err == nil && started {
+			klog.Infof("Resource %s is started", resourceID)
+			return true, nil
+		}
+		if pollErr := pollCtx.Err(); pollErr != nil {
+			return false, pollErr
+		}
 		if err != nil {
 			lastErr = err
 			return false, nil
-		}
-		if started {
-			klog.Infof("Resource %s is started", resourceID)
-			return true, nil
 		}
 		lastErr = fmt.Errorf("resource %s is not started yet", resourceID)
 		return false, nil
@@ -79,7 +85,7 @@ func waitForResourceStarted(ctx context.Context, resourceID string, pollInterval
 			return ctx.Err()
 		}
 		if lastErr != nil {
-			return fmt.Errorf("timed out waiting for resource %s to start: %w", resourceID, lastErr)
+			return fmt.Errorf("timed out waiting for resource %s to start: %w (last error: %v)", resourceID, err, lastErr)
 		}
 		return fmt.Errorf("timed out waiting for resource %s to start: %w", resourceID, err)
 	}

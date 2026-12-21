@@ -115,8 +115,27 @@ func TestWaitForResourceStarted(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected timeout error, got nil")
 		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded in error chain, got %v", err)
+		}
 		if !strings.Contains(err.Error(), "not started yet") {
 			t.Fatalf("expected last error context in %q", err.Error())
+		}
+	})
+
+	t.Run("skips execution when parent context is already canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		called := false
+		err := waitForResourceStarted(ctx, "node1_redfish", 5*time.Millisecond, time.Second, func(_ context.Context, _ string) (string, string, error) {
+			called = true
+			return "True\n", "", nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if called {
+			t.Fatal("expected execute not to be called when context is already canceled")
 		}
 	})
 
