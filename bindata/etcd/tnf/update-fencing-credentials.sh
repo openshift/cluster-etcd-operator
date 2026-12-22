@@ -224,6 +224,11 @@ fi
 echo "Pre-flight validation passed: new credentials are valid"
 
 echo "Updating stonith device ${DEVICE_ID}"
+# Snapshot the resource config and its last completed start operation so verification
+# tracks only this device without blocking on unrelated cluster-wide pending actions.
+BEFORE_CFG=$(/usr/sbin/cibadmin --query --xpath "/cib/configuration/resources/primitive[@id='${DEVICE_ID}']" 2>/dev/null || true)
+BEFORE_START_OP=$(/usr/sbin/cibadmin --query --xpath "//lrm_resource[@id='${DEVICE_ID}']/lrm_rsc_op[@id='${DEVICE_ID}_last_0' and @operation='start' and @rc-code='0' and @op-status='0']" 2>/dev/null || true)
+
 # matches getStonithCommand() format from fencing.go
 if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     username="${USERNAME}" \
@@ -236,20 +241,40 @@ if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     exit 1
 fi
 
-# Wait for Pacemaker to settle and confirm the stonith resource is started within a bounded deadline.
+AFTER_CFG=$(/usr/sbin/cibadmin --query --xpath "/cib/configuration/resources/primitive[@id='${DEVICE_ID}']" 2>/dev/null || true)
+EXPECT_RESTART=false
+if [ -n "${BEFORE_CFG}" ] && [ -n "${AFTER_CFG}" ] && [ "${AFTER_CFG}" != "${BEFORE_CFG}" ]; then
+    EXPECT_RESTART=true
+fi
+
+# Wait for Pacemaker to apply the update to this specific stonith resource within a bounded deadline.
 verify_deadline=$((SECONDS + 120))
 verify_err=""
 while true; do
-    remaining=$((verify_deadline - SECONDS))
-    if (( remaining <= 0 )); then
-        verify_err="${verify_err:-timed out waiting for stonith device ${DEVICE_ID} to settle and start}"
-        break
+    if "${EXPECT_RESTART}"; then
+        AFTER_START_OP=$(/usr/sbin/cibadmin --query --xpath "//lrm_resource[@id='${DEVICE_ID}']/lrm_rsc_op[@id='${DEVICE_ID}_last_0' and @operation='start' and @rc-code='0' and @op-status='0']" 2>/dev/null || true)
+        if [ -z "${AFTER_START_OP}" ] || [ "${AFTER_START_OP}" = "${BEFORE_START_OP}" ]; then
+            verify_err="timed out waiting for Pacemaker to restart ${DEVICE_ID} with updated configuration"
+            if (( SECONDS >= verify_deadline )); then
+                break
+            fi
+            sleep 2
+            continue
+        fi
     fi
 
-    wait_rc=0
-    WAIT_OUT=$(/usr/sbin/pcs status wait "${remaining}" 2>&1) || wait_rc=$?
-    if (( wait_rc != 0 )); then
-        verify_err="pcs status wait failed (exit ${wait_rc}): ${WAIT_OUT}"
+    pending_rc=0
+    PENDING_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state pending 2>&1) || pending_rc=$?
+    if (( pending_rc == 0 )); then
+        verify_err="pcs status query reported ${DEVICE_ID} still has pending actions: ${PENDING_OUT}"
+        if (( SECONDS >= verify_deadline )); then
+            break
+        fi
+        sleep 2
+        continue
+    elif (( pending_rc != 2 )); then
+        # Exit 2 means predicate evaluated to False (no pending actions); other exits are command errors.
+        verify_err="pcs status query pending failed (exit ${pending_rc}): ${PENDING_OUT}"
         break
     fi
 
