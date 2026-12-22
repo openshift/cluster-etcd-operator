@@ -105,6 +105,14 @@ sudo /etc/kubernetes/static-pod-resources/etcd-certs/configmaps/etcd-scripts/upd
 --address 'redfish+https://192.168.1.10:443/redfish/v1/Systems/1'
 ```
 
+## Recovery and retrying
+
+The script is safe to rerun with the same arguments if a step fails partway through:
+
+- **Pre-flight validation fails:** Neither Pacemaker nor the Kubernetes secret was modified. Verify BMC connectivity and credentials, then rerun.
+- **Pacemaker update succeeds, but post-update verification fails:** The script exits before updating the Kubernetes secret so Pacemaker and the secret are not left silently out of sync. Inspect `pcs status` and `pcs stonith status` to resolve any Pacemaker issue, then rerun the script with the same inputs to verify the stonith device and update the Kubernetes secret.
+- **Kubernetes secret update fails:** Pacemaker already has the new credentials, but CEO may revert the stonith device on its next reconciliation if the secret still holds the old credentials. Once API server access is restored, rerun the script with the same inputs to update the secret.
+
 ## Security considerations
 
 - The script requires root access on the node.

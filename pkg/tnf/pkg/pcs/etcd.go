@@ -29,7 +29,9 @@ func ConfigureEtcd(ctx context.Context, cfg config.ClusterConfig) error {
 		// We raise this from the previous low value so that, together with a planned podman-etcd change to pace retries on
 		// missing-precondition / fast-fail starts (e.g. ~15s between failed attempts), the cluster has on the order of
 		// 60 × 15s ≈ 15 minutes of start attempts before etcd is considered blocked—not a few seconds of burst failures.
-		cmd := fmt.Sprintf("/usr/sbin/pcs resource create etcd ocf:heartbeat:podman-etcd node_ip_map=\"%s:%s;%s:%s\" drop_in_dependency=true clone interleave=true notify=true meta migration-threshold=60",
+		//
+		// Set clone meta attributes (interleave/notify/migration-threshold) on etcd-clone.
+		cmd := fmt.Sprintf("/usr/sbin/pcs resource create etcd ocf:heartbeat:podman-etcd node_ip_map=\"%s:%s;%s:%s\" drop_in_dependency=true clone meta interleave=true notify=true migration-threshold=60 --future",
 			cfg.NodeName1, cfg.NodeIP1, cfg.NodeName2, cfg.NodeIP2)
 		stdOut, stdErr, err = exec.Execute(ctx, cmd)
 		if err != nil {

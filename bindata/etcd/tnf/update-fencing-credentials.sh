@@ -224,19 +224,89 @@ fi
 echo "Pre-flight validation passed: new credentials are valid"
 
 echo "Updating stonith device ${DEVICE_ID}"
+# Snapshot the resource config and its last completed start operation so verification
+# tracks only this device without blocking on unrelated cluster-wide pending actions.
+BEFORE_CFG=$(/usr/sbin/cibadmin --query --xpath "/cib/configuration/resources/primitive[@id='${DEVICE_ID}']" 2>/dev/null || true)
+BEFORE_START_OP=$(/usr/sbin/cibadmin --query --xpath "//lrm_resource[@id='${DEVICE_ID}']/lrm_rsc_op[@id='${DEVICE_ID}_last_0' and @operation='start' and @rc-code='0' and @op-status='0']" 2>/dev/null || true)
+
 # matches getStonithCommand() format from fencing.go
-STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
+if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     username="${USERNAME}" \
     password="${PASSWORD}" \
     ip="${REDFISH_IP}" \
     ipport="${REDFISH_PORT}" \
     systems_uri="${REDFISH_PATH}" \
-    ssl_insecure="${SSL_INSECURE_VAL}" \
-    --wait=120 2>&1 > /dev/null) || true
+    ssl_insecure="${SSL_INSECURE_VAL}" 2>&1); then
+    echo "Failed to update stonith device ${DEVICE_ID}: ${STDERR}" | redact_credentials
+    exit 1
+fi
 
-# stderr must contain "is running"
-if [[ "${STDERR}" != *"is running"* ]]; then
-    echo "Failed to update stonith device ${DEVICE_ID}: $(echo "${STDERR}" | redact_credentials)"
+AFTER_CFG=$(/usr/sbin/cibadmin --query --xpath "/cib/configuration/resources/primitive[@id='${DEVICE_ID}']" 2>/dev/null || true)
+EXPECT_RESTART=false
+if [ -n "${BEFORE_CFG}" ] && [ -n "${AFTER_CFG}" ] && [ "${AFTER_CFG}" != "${BEFORE_CFG}" ]; then
+    EXPECT_RESTART=true
+fi
+
+# Wait for Pacemaker to apply the update to this specific stonith resource within a bounded deadline.
+verify_deadline=$((SECONDS + 120))
+verify_err=""
+while true; do
+    if "${EXPECT_RESTART}"; then
+        AFTER_START_OP=$(/usr/sbin/cibadmin --query --xpath "//lrm_resource[@id='${DEVICE_ID}']/lrm_rsc_op[@id='${DEVICE_ID}_last_0' and @operation='start' and @rc-code='0' and @op-status='0']" 2>/dev/null || true)
+        if [ -z "${AFTER_START_OP}" ] || [ "${AFTER_START_OP}" = "${BEFORE_START_OP}" ]; then
+            verify_err="timed out waiting for Pacemaker to restart ${DEVICE_ID} with updated configuration"
+            if (( SECONDS >= verify_deadline )); then
+                break
+            fi
+            sleep 2
+            continue
+        fi
+    fi
+
+    pending_rc=0
+    PENDING_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state pending 2>&1) || pending_rc=$?
+    if (( pending_rc == 0 )); then
+        verify_err="pcs status query reported ${DEVICE_ID} still has pending actions: ${PENDING_OUT}"
+        if (( SECONDS >= verify_deadline )); then
+            break
+        fi
+        sleep 2
+        continue
+    elif (( pending_rc != 2 )); then
+        # Exit 2 means predicate evaluated to False (no pending actions); other exits are command errors.
+        verify_err="pcs status query pending failed (exit ${pending_rc}): ${PENDING_OUT}"
+        break
+    fi
+
+    query_rc=0
+    QUERY_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state started 2>&1) || query_rc=$?
+    if (( query_rc == 0 )); then
+        if [[ "${QUERY_OUT}" =~ (^|$'\n')[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$ ]]; then
+            verify_err=""
+            break
+        fi
+        verify_err="pcs status query returned unexpected output: ${QUERY_OUT}"
+        break
+    elif (( query_rc == 2 )); then
+        # Exit 2 means the resource is not started yet; retry until deadline.
+        verify_err="pcs status query reported resource not started (exit ${query_rc}): ${QUERY_OUT}"
+    else
+        # Permanent command error; fail fast.
+        verify_err="pcs status query failed (exit ${query_rc}): ${QUERY_OUT}"
+        break
+    fi
+
+    if (( SECONDS >= verify_deadline )); then
+        break
+    fi
+    sleep 2
+done
+
+if [ -n "${verify_err}" ]; then
+    {
+        echo "Pacemaker accepted the update for ${DEVICE_ID}, but verification did not pass: ${verify_err}"
+        echo "The Kubernetes Secret was not updated. Check Pacemaker status before retrying."
+    } | redact_credentials
     exit 1
 fi
 echo "Stonith device ${DEVICE_ID} updated successfully"
