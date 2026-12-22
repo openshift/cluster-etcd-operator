@@ -16,7 +16,6 @@ aliases:
     - fonta-rh
     - eggfoobar
   control-plane-approvers:
-    - ardaguclu
     - atiratree
     - benluddy
     - bertinatto
@@ -25,8 +24,6 @@ aliases:
     - gangwgr
     - ingvagabund
     - kaleemsiddiqu
-    - p0lyn0mial
-    - rh-roman
     - ricardomaraschini
     - tjungblu
     - xueqzhan

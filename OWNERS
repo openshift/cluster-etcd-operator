@@ -7,8 +7,6 @@ reviewers:
   - lance5890
 approvers:
   - control-plane-approvers
-  - deads2k
   - hasbro17
-  - sttts
   - dusk125
 component: "Etcd"
