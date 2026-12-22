@@ -32,10 +32,12 @@ Affected Node Filtering:
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -57,6 +59,51 @@ import (
 	"github.com/openshift/library-go/pkg/operator/events"
 	"github.com/openshift/library-go/pkg/operator/v1helpers"
 )
+
+func TestAuthJobPeerDrift(t *testing.T) {
+	c, _ := generationManager(t)
+	node := mustListGenerationNodes(t, c)[0]
+	job := &batchv1.Job{}
+	allowed, err := c.configureAuthJob(nil, job)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	for _, tc := range []struct {
+		name, nodes, peerIP  string
+		runtime, skip, drift bool
+	}{
+		{name: "reordered peers", nodes: "10"},
+		{name: "peer UID and readiness", nodes: "01", runtime: true},
+		{name: "third node", nodes: "012", skip: true},
+		{name: "fourth node", nodes: "0123", skip: true},
+		{name: "registered peer removed at three", nodes: "023", skip: true},
+		{name: "new peer at two", nodes: "03", drift: true},
+		{name: "changed peer IP", nodes: "01", peerIP: "10.0.0.99", drift: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := []interface{}{}
+			for _, id := range tc.nodes {
+				n := node.DeepCopy()
+				n.Name = "master-" + string(id)
+				n.Status.Addresses[0].Address = fmt.Sprintf("10.0.0.%d", id-'0'+1)
+				if tc.peerIP != "" && id == '1' {
+					n.Status.Addresses[0].Address = tc.peerIP
+				}
+				if tc.runtime && id == '1' {
+					n.UID, n.Status.Conditions[0].Status = "replacement", corev1.ConditionFalse
+				}
+				objects = append(objects, n)
+			}
+			require.NoError(t, c.controlPlaneNodeInformer.GetIndexer().Replace(objects, ""))
+			required := &batchv1.Job{}
+			allowed, err := c.configureAuthJob(nil, required)
+			require.NoError(t, err)
+			require.Equal(t, !tc.skip, allowed)
+			if allowed {
+				require.Equal(t, tc.drift, !reflect.DeepEqual(job.Annotations, required.Annotations))
+			}
+		})
+	}
+}
 
 // TestRetryInitialTransitionOrDegrade tests the exponential backoff retry logic
 // and TNFJobControllersDegraded condition management during initial bootstrap.
