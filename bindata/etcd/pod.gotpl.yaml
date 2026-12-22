@@ -106,7 +106,7 @@ spec:
       - "trap TERM INT; sleep infinity & wait"
     resources:
       requests:
-        memory: 60Mi
+        memory: 40Mi
         cpu: 10m
     volumeMounts:
       - mountPath: /etc/kubernetes/manifests
@@ -300,7 +300,7 @@ spec:
       value: "REVISION"
     resources:
       requests:
-        memory: 200Mi
+        memory: 60Mi
         cpu: 40m
     securityContext:
       privileged: true
