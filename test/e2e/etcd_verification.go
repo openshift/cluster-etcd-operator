@@ -89,26 +89,60 @@ var _ = g.Describe("[sig-etcd] cluster-etcd-operator", func() {
 		o.Expect(etcdPods.Items).NotTo(o.BeEmpty(), "no etcd pods found")
 
 		podName := etcdPods.Items[0].Name
-		g.By(fmt.Sprintf("Checking etcd server version in pod %s via endpoint status", podName))
+		g.By(fmt.Sprintf("Checking etcd versions of all members via endpoint status from pod %s", podName))
 
-		cmd := "unset ETCDCTL_ENDPOINTS; etcdctl --command-timeout=30s --endpoints=https://localhost:2379 endpoint status -w json"
+		cmd := "unset ETCDCTL_ENDPOINTS; etcdctl --command-timeout=30s --endpoints=https://localhost:2379 endpoint status --cluster -w json"
 		output, err := exec.Command("oc", "rsh", "-n", "openshift-etcd", "-c", "etcd", podName,
 			"sh", "-c", cmd).CombinedOutput()
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to run etcdctl endpoint status")
 
 		var results []struct {
-			Status struct {
-				Version string `json:"version"`
+			Endpoint string `json:"Endpoint"`
+			Status   struct {
+				Version        string `json:"version"`
+				StorageVersion string `json:"storageVersion"`
 			} `json:"Status"`
 		}
 		err = json.Unmarshal([]byte(strings.TrimSpace(string(output))), &results)
 		o.Expect(err).NotTo(o.HaveOccurred(), "failed to parse endpoint status JSON: %s", string(output))
 		o.Expect(results).NotTo(o.BeEmpty(), "empty endpoint status result")
 
+		o.Expect(results).To(o.HaveLen(len(etcdPods.Items)),
+			"endpoint status results should match the number of etcd pods")
+
+		g.By("Checking all etcd members run the release payload's etcd image")
+		payloadImage := getPayloadEtcdImage(ctx, cs)
+		for _, pod := range etcdPods.Items {
+			var image string
+			for _, c := range pod.Spec.Containers {
+				if c.Name == "etcd" {
+					image = c.Image
+				}
+			}
+			o.Expect(image).NotTo(o.BeEmpty(), fmt.Sprintf("etcd pod %s has no etcd container", pod.Name))
+			o.Expect(image).To(o.Equal(payloadImage),
+				fmt.Sprintf("etcd pod %s runs image %s, expected payload image %s", pod.Name, image, payloadImage))
+
+			ready := false
+			for _, status := range pod.Status.ContainerStatuses {
+				if status.Name == "etcd" {
+					ready = status.Ready
+				}
+			}
+			o.Expect(ready).To(o.BeTrue(), fmt.Sprintf("etcd container in pod %s is not ready", pod.Name))
+		}
+
+		// With every member on the payload image, the expected version is whatever that image
+		// ships, so require the members to agree and the storage schema to have caught up.
 		serverVersion := results[0].Status.Version
-		fmt.Fprintf(g.GinkgoWriter, "etcd server version: %s\n", serverVersion)
-		o.Expect(serverVersion).To(o.ContainSubstring("3.6"),
-			fmt.Sprintf("etcd server version should be 3.6, got %s", serverVersion))
+		for _, r := range results {
+			fmt.Fprintf(g.GinkgoWriter, "%s: server version %s, storage version %s\n",
+				r.Endpoint, r.Status.Version, r.Status.StorageVersion)
+			o.Expect(r.Status.Version).To(o.Equal(serverVersion),
+				fmt.Sprintf("etcd member %s runs %s, expected all members to run %s", r.Endpoint, r.Status.Version, serverVersion))
+			o.Expect(majorMinor(r.Status.StorageVersion)).To(o.Equal(majorMinor(serverVersion)),
+				fmt.Sprintf("etcd member %s storage version %q does not match server version %s", r.Endpoint, r.Status.StorageVersion, serverVersion))
+		}
 	})
 
 	g.It("[OTP][Operator] OCP-52418 Corrupt check parameter validation", func() {
@@ -320,4 +354,30 @@ func findCondition(conditions []configv1.ClusterOperatorStatusCondition, condTyp
 		}
 	}
 	return nil
+}
+
+// majorMinor trims a semantic version like "3.7.4" to "3.7".
+func majorMinor(v string) string {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return v
+	}
+	return parts[0] + "." + parts[1]
+}
+
+// getPayloadEtcdImage returns the release payload's etcd image, which CVO substitutes
+// into the etcd-operator Deployment's IMAGE env var (see manifests/image-references).
+func getPayloadEtcdImage(ctx context.Context, cs *framework.ClientSet) string {
+	operator, err := cs.AppsV1Interface.Deployments("openshift-etcd-operator").Get(ctx, "etcd-operator", metav1.GetOptions{})
+	o.Expect(err).NotTo(o.HaveOccurred())
+
+	for _, c := range operator.Spec.Template.Spec.Containers {
+		for _, env := range c.Env {
+			if env.Name == "IMAGE" && env.Value != "" {
+				return env.Value
+			}
+		}
+	}
+	g.Fail("IMAGE env var not found on etcd-operator deployment")
+	return ""
 }
