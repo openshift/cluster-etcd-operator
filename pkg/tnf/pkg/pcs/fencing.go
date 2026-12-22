@@ -122,7 +122,7 @@ func ConfigureFencing(ctx context.Context, kubeClient kubernetes.Interface, node
 		}
 		klog.Info(fmt.Sprintf("Fencing credentials for node %s are valid, status command returned %q", fc.NodeName, stdOut))
 
-		// configure stonith devices (no --wait; pcs 0.12 deprecated it in favor of status wait/query)
+		// configure stonith devices
 		klog.Infof("Configuring pacemaker fencing for node %s", fc.NodeName)
 		cmd := getStonithCommand(stonithConfig, fc)
 		stdOut, stdErr, err = exec.Execute(ctx, cmd)

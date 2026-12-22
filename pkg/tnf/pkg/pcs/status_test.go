@@ -39,6 +39,13 @@ func TestIsResourceStarted(t *testing.T) {
 			execErr: errors.New("exit status 1"),
 			wantErr: true,
 		},
+		{
+			name:    "command failure redacts passwords in stdout and stderr",
+			stdout:  "pcs stonith update password=supersecret",
+			stderr:  "Error: fence_redfish --password anothersecret",
+			execErr: errors.New("exit status 1"),
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -53,6 +60,9 @@ func TestIsResourceStarted(t *testing.T) {
 			}
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
+			}
+			if err != nil && (strings.Contains(err.Error(), "supersecret") || strings.Contains(err.Error(), "anothersecret")) {
+				t.Fatalf("expected passwords to be redacted from error: %q", err.Error())
 			}
 			if started != tt.wantStarted {
 				t.Fatalf("started = %v, want %v", started, tt.wantStarted)

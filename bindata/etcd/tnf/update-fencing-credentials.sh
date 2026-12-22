@@ -225,7 +225,6 @@ echo "Pre-flight validation passed: new credentials are valid"
 
 echo "Updating stonith device ${DEVICE_ID}"
 # matches getStonithCommand() format from fencing.go
-# pcs 0.12 deprecated --wait; update then settle with status wait and verify with status query.
 if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     username="${USERNAME}" \
     password="${PASSWORD}" \
@@ -233,22 +232,56 @@ if ! STDERR=$(/usr/sbin/pcs stonith update "${DEVICE_ID}" \
     ipport="${REDFISH_PORT}" \
     systems_uri="${REDFISH_PATH}" \
     ssl_insecure="${SSL_INSECURE_VAL}" 2>&1); then
-    echo "Failed to update stonith device ${DEVICE_ID}: $(echo "${STDERR}" | redact_credentials)"
+    echo "Failed to update stonith device ${DEVICE_ID}: ${STDERR}" | redact_credentials
     exit 1
 fi
 
-# Wait for Pacemaker to settle the update before verifying the resource state.
-if ! WAIT_OUT=$(/usr/sbin/pcs status wait 120 2>&1); then
-    echo "Failed waiting for stonith device ${DEVICE_ID} update to settle: ${WAIT_OUT}"
-    exit 1
-fi
+# Wait for Pacemaker to settle and confirm the stonith resource is started within a bounded deadline.
+verify_deadline=$((SECONDS + 120))
+verify_err=""
+while true; do
+    remaining=$((verify_deadline - SECONDS))
+    if (( remaining <= 0 )); then
+        verify_err="${verify_err:-timed out waiting for stonith device ${DEVICE_ID} to settle and start}"
+        break
+    fi
 
-if ! QUERY_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state started); then
-    echo "Stonith device ${DEVICE_ID} is not in started state after update: ${QUERY_OUT}"
-    exit 1
-fi
-if [[ ! "${QUERY_OUT}" =~ ^[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$ ]]; then
-    echo "Stonith device ${DEVICE_ID} did not report started state: ${QUERY_OUT}"
+    wait_rc=0
+    WAIT_OUT=$(/usr/sbin/pcs status wait "${remaining}" 2>&1) || wait_rc=$?
+    if (( wait_rc != 0 )); then
+        verify_err="pcs status wait failed (exit ${wait_rc}): ${WAIT_OUT}"
+        break
+    fi
+
+    query_rc=0
+    QUERY_OUT=$(/usr/sbin/pcs status query resource "${DEVICE_ID}" is-state started 2>&1) || query_rc=$?
+    if (( query_rc == 0 )); then
+        if [[ "${QUERY_OUT}" =~ (^|$'\n')[[:space:]]*[Tt][Rr][Uu][Ee][[:space:]]*$ ]]; then
+            verify_err=""
+            break
+        fi
+        verify_err="pcs status query returned unexpected output: ${QUERY_OUT}"
+        break
+    elif (( query_rc == 2 )); then
+        # Exit 2 means the resource is not started yet; retry until deadline.
+        verify_err="pcs status query reported resource not started (exit ${query_rc}): ${QUERY_OUT}"
+    else
+        # Permanent command error; fail fast.
+        verify_err="pcs status query failed (exit ${query_rc}): ${QUERY_OUT}"
+        break
+    fi
+
+    if (( SECONDS >= verify_deadline )); then
+        break
+    fi
+    sleep 2
+done
+
+if [ -n "${verify_err}" ]; then
+    {
+        echo "Pacemaker accepted the update for ${DEVICE_ID}, but verification did not pass: ${verify_err}"
+        echo "The Kubernetes Secret was not updated. Check Pacemaker status before retrying."
+    } | redact_credentials
     exit 1
 fi
 echo "Stonith device ${DEVICE_ID} updated successfully"

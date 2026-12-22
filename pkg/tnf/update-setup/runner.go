@@ -274,7 +274,7 @@ func reconfigureClusterAfterNodeChange(ctx context.Context, kubeClient kubernete
 		// claim time (epoch seconds): podman-etcd resolves concurrent claims by
 		// earliest claim, the same scheme as member_removal_lock.
 		fmt.Sprintf("crm_attribute --lifetime reboot --node %s --name \"force_new_cluster\" --update %d", currentNodeName, time.Now().Unix()),
-		// Update etcd resource (--wait deprecated in pcs 0.12; settle via status wait/query below)
+		// Update etcd resource with correct node IP map
 		fmt.Sprintf("/usr/sbin/pcs resource update etcd node_ip_map=\"%s:%s;%s:%s\"", cfg.NodeName1, cfg.NodeIP1, cfg.NodeName2, cfg.NodeIP2),
 	}
 	err = runCommands(ctx, commands)

@@ -10,12 +10,13 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/exec"
+	"github.com/openshift/cluster-etcd-operator/pkg/tnf/pkg/tools"
 )
 
 const (
-	// DefaultResourceWaitTimeout is used after stonith create/update (replaces --wait=120).
+	// DefaultResourceWaitTimeout is the maximum time to wait for a stonith resource to reach the started state.
 	DefaultResourceWaitTimeout = 2 * time.Minute
-	// EtcdClusterIdleWait is the pcs status wait duration after etcd resource updates (replaces --wait=300).
+	// EtcdClusterIdleWait is the pcs status wait duration after updating the etcd resource.
 	EtcdClusterIdleWait  = "5min"
 	resourcePollInterval = 2 * time.Second
 )
@@ -26,7 +27,7 @@ func WaitForClusterIdle(ctx context.Context, timeout string) error {
 	cmd := fmt.Sprintf("/usr/sbin/pcs status wait %s", timeout)
 	stdOut, stdErr, err := exec.Execute(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("pcs status wait failed: stdout=%s stderr=%s: %w", stdOut, stdErr, err)
+		return fmt.Errorf("pcs status wait failed: stdout=%s stderr=%s: %w", tools.RedactPasswords(stdOut), tools.RedactPasswords(stdErr), err)
 	}
 	return nil
 }
@@ -46,7 +47,7 @@ func isResourceStarted(ctx context.Context, resourceID string, execute func(cont
 		if strings.EqualFold(out, "False") {
 			return false, nil
 		}
-		return false, fmt.Errorf("pcs status query resource %s failed: stdout=%s stderr=%s: %w", resourceID, stdOut, stdErr, err)
+		return false, fmt.Errorf("pcs status query resource %s failed: stdout=%s stderr=%s: %w", resourceID, tools.RedactPasswords(stdOut), tools.RedactPasswords(stdErr), err)
 	}
 	return strings.EqualFold(out, "True"), nil
 }
