@@ -50,6 +50,7 @@ const (
 	nodeStatusOperandFailedReason         = "OperandFailed"
 	nodeStatusInstalledFailedReason       = "InstallerFailed"
 	nodeStatusOperandFailedFallbackReason = "OperandFailedFallback"
+	nodeStatusOperandMissingReason        = "OperandMissing"
 )
 
 //go:embed manifests/installer-pod.yaml
@@ -565,8 +566,40 @@ func (c *InstallerController) manageInstallationPods(ctx context.Context, operat
 
 		revisionToStart := c.getRevisionToStart(currNodeState, prevNodeState, operatorStatus)
 		if revisionToStart == 0 {
-			klog.V(4).Infof("%s, but node %s does not need update", nodeChoiceReason, currNodeState.NodeName)
-			continue
+			// the recorded state says this node is done, but the operand may be gone. If so, fall back into the
+			// regular installer retry machinery for the current revision so the manifest is re-copied to the node
+			// and kubelet can recreate the static pod. Without this, the nodeStatuses stay stale and the operator
+			// stays degraded forever with nothing attempting a repair (OCPBUGS-59837).
+			operandMissing, reason := operandMissingOnNode(
+				ctx,
+				c.nodeLister,
+				c.podsGetter,
+				c.targetNamespace,
+				c.staticPodName,
+				currNodeState,
+				operatorStatus.LatestAvailableRevision,
+			)
+			if !operandMissing {
+				klog.V(4).Infof("%s, but node %s does not need update", nodeChoiceReason, currNodeState.NodeName)
+				continue
+			}
+
+			klog.Infof("Node %q is at revision %d but its operand is missing (%s), re-asserting the current revision", currNodeState.NodeName, currNodeState.CurrentRevision, reason)
+			c.eventRecorder.Warningf("OperandMissing", "Static pod for revision %d is missing on node %q: %s. Re-asserting the revision.", currNodeState.CurrentRevision, currNodeState.NodeName, reason)
+
+			newCurrNodeState := currNodeState.DeepCopy()
+			now := metav1.NewTime(c.now())
+			newCurrNodeState.LastFailedRevision = currNodeState.CurrentRevision
+			newCurrNodeState.LastFailedTime = &now
+			newCurrNodeState.LastFailedCount++
+			newCurrNodeState.LastFailedReason = nodeStatusOperandMissingReason
+			newCurrNodeState.LastFailedRevisionErrors = []string{fmt.Sprintf("operand for revision %d is missing on node %q: %s", currNodeState.CurrentRevision, currNodeState.NodeName, reason)}
+			// nothing is actually running on the node, so re-enter the transition state machine for the
+			// latest revision: backoff, installer-<rev>-retry-<N>-<node> naming and progress tracking all
+			// come from the existing machinery.
+			newCurrNodeState.CurrentRevision = 0
+			newCurrNodeState.TargetRevision = operatorStatus.LatestAvailableRevision
+			return false, 0, newCurrNodeState, nil, nil
 		}
 
 		klog.Infof("%s and needs new revision %d", nodeChoiceReason, revisionToStart)
@@ -916,6 +949,70 @@ func (c *InstallerController) getRevisionToStart(currNodeState, prevNodeState *o
 	}
 
 	return 0
+}
+
+// operandMissingOnNode reports whether a node that is considered stable (recorded at the latest revision)
+// has no operand running, or an operand at an older revision than recorded. It only fires for nodes that
+// are Ready and schedulable: a NotReady node (e.g. rebooting, kubelet down) must not trigger a reinstall,
+// because kubelet recreates the static pod on its own once it comes back with the manifest still present.
+// A non-NotFound error is treated as "unknown" and never triggers a reinstall.
+func operandMissingOnNode(
+	ctx context.Context,
+	nodeLister corev1listers.NodeLister,
+	podsGetter corev1client.PodsGetter,
+	targetNamespace, staticPodName string,
+	currNodeState *operatorv1.NodeStatus,
+	latestAvailableRevision int32,
+) (bool, string) {
+	// nothing to re-assert if the node is not considered at a revision yet
+	if currNodeState.CurrentRevision == 0 {
+		return false, ""
+	}
+	// only re-assert the latest revision; an older recorded revision is handled by the regular rollout logic
+	if currNodeState.CurrentRevision != latestAvailableRevision {
+		return false, ""
+	}
+
+	node, err := nodeLister.Get(currNodeState.NodeName)
+	if err != nil {
+		// node gone or cache issue: do not attempt a reinstall
+		return false, ""
+	}
+	if node.Spec.Unschedulable {
+		return false, ""
+	}
+	if !nodeIsReady(node) {
+		return false, ""
+	}
+
+	pod, err := podsGetter.Pods(targetNamespace).Get(ctx, mirrorPodNameForNode(staticPodName, currNodeState.NodeName), metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, "mirror pod not found"
+		}
+		// transient error, do not act on incomplete information
+		return false, ""
+	}
+
+	runningRevision, err := strconv.Atoi(pod.Labels[revisionLabel])
+	if err != nil {
+		// a pod without a parseable revision label is suspicious, but not proof it is missing;
+		// let the missing-static-pod controller report it instead
+		return false, ""
+	}
+	if int32(runningRevision) < currNodeState.CurrentRevision {
+		return true, fmt.Sprintf("mirror pod is at revision %d, expected %d", runningRevision, currNodeState.CurrentRevision)
+	}
+	return false, ""
+}
+
+func nodeIsReady(node *corev1.Node) bool {
+	for _, nodeCondition := range node.Status.Conditions {
+		if nodeCondition.Type == corev1.NodeReady {
+			return nodeCondition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func getInstallerPodName(ns *operatorv1.NodeStatus) string {
