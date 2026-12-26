@@ -522,6 +522,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &configv1alpha1.AuthorizationConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("BasicAuth"):
 		return &configv1alpha1.BasicAuthApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("BodySizeEnforcement"):
+		return &configv1alpha1.BodySizeEnforcementApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("BodySizeEnforcementCustomConfig"):
+		return &configv1alpha1.BodySizeEnforcementCustomConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ClusterMonitoring"):
 		return &configv1alpha1.ClusterMonitoringApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ClusterMonitoringSpec"):
@@ -630,6 +634,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &configv1alpha1.PKIKeyConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PKIKeyPolicy"):
 		return &configv1alpha1.PKIKeyPolicyApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("PKIMLDSAKeyConfig"):
+		return &configv1alpha1.PKIMLDSAKeyConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PKINamedCertificateConfig"):
 		return &configv1alpha1.PKINamedCertificateConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("PKINamedKeyConfig"):

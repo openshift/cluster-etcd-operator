@@ -2459,6 +2459,12 @@ spec:
                           nvmExpressSubsystem is optional.
                           When omitted, this means no opinion and the platform is left to choose a reasonable default,
                           which is subject to change over time. The current default is enabled.
+                          When enabled, if /sys/class/nvme-subsystem/ is missing or inaccessible, node-exporter
+                          reports node_scrape_collector_success{collector="nvmesubsystem"} as 0.
+                          This is intentional and helps detect missing drivers or configuration problems.
+                          If no nodes in the cluster require NVMe subsystem monitoring, set
+                          nvmExpressSubsystem.collectionPolicy to DoNotCollect to disable this collector cluster-wide.
+                          This setting does not support per-node configuration.
                         properties:
                           collectionPolicy:
                             description: |-
@@ -3268,16 +3274,16 @@ spec:
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
-                        timeoutSeconds:
+                        timeoutMilliseconds:
                           description: |-
-                            timeoutSeconds defines the timeout in seconds for requests to Alertmanager.
+                            timeoutMilliseconds defines the timeout in milliseconds for requests to Alertmanager.
                             When omitted, this means no opinion and the platform is left to choose a reasonable default, which is subject to change over time.
-                            Currently the default is 10 seconds.
-                            Minimum value is 1 second.
-                            Maximum value is 600 seconds (10 minutes).
+                            Currently the default is 10000 milliseconds (10 seconds).
+                            Minimum value is 100 milliseconds.
+                            Maximum value is 600000 milliseconds (10 minutes).
                           format: int32
-                          maximum: 600
-                          minimum: 1
+                          maximum: 600000
+                          minimum: 100
                           type: integer
                         tlsConfig:
                           description: |-
@@ -3430,6 +3436,57 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  bodySizeEnforcement:
+                    description: |-
+                      bodySizeEnforcement configures the maximum size of the response body accepted from a scraped target.
+                      If a scraped target's body response is larger than the limit, the scrape will fail.
+                      This helps protect Prometheus from targets that return excessively large responses.
+                      When omitted, this means no opinion and the platform is left to choose a reasonable default,
+                      which is subject to change over time. The current default is to calculate the limit automatically
+                      based on cluster capacity.
+                      An existing prometheusK8s section in the ConfigMap takes precedence over this setting.
+                    properties:
+                      custom:
+                        description: |-
+                          custom defines a fixed scrape response size limit.
+                          Required when mode is Custom, and forbidden otherwise.
+                        properties:
+                          maxSizeBytes:
+                            description: |-
+                              maxSizeBytes defines the maximum size in bytes of the response body accepted from a scraped target.
+                              If a scraped target's body response is larger than the limit, the scrape will fail.
+                              This helps protect Prometheus from targets that return excessively large responses.
+                              The value is specified in bytes (e.g., 4194304 for 4MB, 1073741824 for 1GB).
+                              Minimum value is 1048576 (1MiB).
+                              Maximum value is 1073741824 (1GB).
+                              This field is required.
+                            format: int64
+                            maximum: 1073741824
+                            minimum: 1048576
+                            type: integer
+                        required:
+                        - maxSizeBytes
+                        type: object
+                      mode:
+                        description: |-
+                          mode selects how the scrape response size limit is determined.
+                          This field is required.
+                          Valid values are Automatic, Custom and None.
+                          When set to Automatic, the Cluster Monitoring Operator calculates an appropriate limit based on cluster pod capacity.
+                          When set to Custom, the limit is taken from the custom field.
+                          When set to None, no limit is configured.
+                        enum:
+                        - Automatic
+                        - Custom
+                        - None
+                        type: string
+                    required:
+                    - mode
+                    type: object
+                    x-kubernetes-validations:
+                    - message: custom is required when mode is Custom, and forbidden
+                        otherwise
+                      rule: 'self.mode == ''Custom'' ? has(self.custom) : !has(self.custom)'
                   collectionProfile:
                     description: |-
                       collectionProfile defines the metrics collection profile that Prometheus uses to collect
@@ -3444,20 +3501,6 @@ spec:
                     - Full
                     - Minimal
                     type: string
-                  enforcedBodySizeLimitBytes:
-                    description: |-
-                      enforcedBodySizeLimitBytes enforces a body size limit (in bytes) for Prometheus scraped metrics.
-                      If a scraped target's body response is larger than the limit, the scrape will fail.
-                      This helps protect Prometheus from targets that return excessively large responses.
-                      The value is specified in bytes (e.g., 4194304 for 4MB, 1073741824 for 1GB).
-                      When omitted, the Cluster Monitoring Operator automatically calculates an appropriate
-                      limit based on cluster capacity. Set an explicit value to override the automatic calculation.
-                      Minimum value is 10240 (10kB).
-                      Maximum value is 1073741824 (1GB).
-                    format: int64
-                    maximum: 1073741824
-                    minimum: 10240
-                    type: integer
                   externalLabels:
                     description: |-
                       externalLabels defines labels to be attached to time series and alerts
@@ -4391,7 +4434,7 @@ spec:
                             writeRelabelConfigs is a list of relabeling rules to apply before sending data to the remote endpoint.
                             When omitted, no relabeling is performed and all metrics are sent as-is.
                             Minimum of 1 and maximum of 10 relabeling rules can be specified.
-                            Each rule must have a unique name.
+                            Rules are applied in the order they are listed.
                           items:
                             description: RelabelConfig represents a relabeling rule.
                             properties:
@@ -4602,18 +4645,6 @@ spec:
                                     and forbidden otherwise
                                   rule: 'has(self.type) && self.type == ''LabelMap''
                                     ? has(self.labelMap) : !has(self.labelMap)'
-                              name:
-                                description: |-
-                                  name is a unique identifier for this relabel configuration.
-                                  Must contain only alphanumeric characters, hyphens, and underscores.
-                                  Must be between 1 and 63 characters in length.
-                                maxLength: 63
-                                minLength: 1
-                                type: string
-                                x-kubernetes-validations:
-                                - message: must contain only alphanumeric characters,
-                                    hyphens, and underscores
-                                  rule: self.matches('^[a-zA-Z0-9_-]+$')
                               regex:
                                 description: |-
                                   regex is the regular expression to match against the concatenated source label values.
@@ -4660,14 +4691,11 @@ spec:
                                 x-kubernetes-list-type: set
                             required:
                             - action
-                            - name
                             type: object
                           maxItems: 10
                           minItems: 1
                           type: array
-                          x-kubernetes-list-map-keys:
-                          - name
-                          x-kubernetes-list-type: map
+                          x-kubernetes-list-type: atomic
                       required:
                       - name
                       - url
